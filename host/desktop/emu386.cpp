@@ -47,6 +47,7 @@ const char* const kCommands = R"(  run SECONDS            let guest time pass
   gone SECONDS TEXT      until TEXT is no longer on the screen
   type TEXT              \n is Enter, \t is Tab, \e is Esc, \\ is \
   off SECONDS            until the guest has switched itself off, fails after SECONDS of guest time
+  idle SECONDS           until the guest has had almost nothing to do for 3 seconds, fails after SECONDS of guest time
   key NAME [SECONDS]     for example enter, f8, down, ctrl+alt+delete. Held down for SECONDS
   mouse DX DY [BUTTONS]  move the mouse right and down. BUTTONS is held from now on: 1 left, 2 right, 4 middle
   text                   print the screen
@@ -131,6 +132,17 @@ struct Session {
         while (!m().stopped() && m().clock.now() < end) run(50 * kMillisecond);
         return m().stopped();
     }
+    bool wait_idle(double seconds) {
+        const uint64_t end = m().clock.now() + uint64_t(seconds * 1e9);
+        for (int quiet = 0; quiet < 6;) {
+            if (m().clock.now() >= end || m().stopped()) return false;
+            const uint64_t before = m().clock.instructions(), time = m().clock.now();
+            run(500 * kMillisecond);
+            const double busy = double(m().clock.instructions() - before) * 1000 / m().clock.speed() / double(m().clock.now() - time);
+            quiet = busy < 0.1 ? quiet + 1 : 0;
+        }
+        return true;
+    }
     void print_screen() {
         const auto lines = m().vga.cells().lines();
         if (lines.empty()) { std::puts("(graphics mode)"); return; }
@@ -172,8 +184,8 @@ bool run_command(Session& s, const std::string& line) {
         const bool ok = s.wait(t, rest, verb == "wait");
         result(ok, line);
         if (!ok) s.print_screen();
-    } else if (verb == "off") {
-        const bool ok = s.wait_off(seconds());
+    } else if (verb == "off" || verb == "idle") {
+        const bool ok = verb == "off" ? s.wait_off(seconds()) : s.wait_idle(seconds());
         result(ok, line);
         if (!ok) s.print_screen();
     } else if (verb == "type") {
@@ -339,6 +351,7 @@ int main(int argc, char** argv) {
         info.folder = args[1];
         info.name = args.size() > 3 ? args[3] : args[1];
         info.system = args.size() > 4 ? args[4] : "";
+        if (info.system.rfind("win", 0) == 0) info.ram_mb = 128;
         const long mb = std::atol(args[2].c_str());
         if (mb < 1 || mb > 130000) return fail("the size must be 1 to 130000 MB");
         if (mkdir(info.folder.c_str(), 0755) != 0) return fail(info.folder + ": " + std::strerror(errno));
