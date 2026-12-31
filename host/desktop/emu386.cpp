@@ -121,14 +121,14 @@ struct Session {
     bool wait(double seconds, const std::string& text, bool there) {
         const uint64_t end = m().clock.now() + uint64_t(seconds * 1e9);
         while (on_screen(text) != there) {
-            if (m().clock.now() >= end || m().missing()) return false;
+            if (m().clock.now() >= end) return false;
             run(50 * kMillisecond);
         }
         return true;
     }
     bool wait_off(double seconds) {
         const uint64_t end = m().clock.now() + uint64_t(seconds * 1e9);
-        while (!m().stopped() && m().clock.now() < end && !m().missing()) run(50 * kMillisecond);
+        while (!m().stopped() && m().clock.now() < end) run(50 * kMillisecond);
         return m().stopped();
     }
     void print_screen() {
@@ -241,7 +241,6 @@ bool run_command(Session& s, const std::string& line) {
     } else {
         result(false, "unknown command " + verb);
     }
-    if (s.m().missing()) { result(false, std::string("the guest needs something that is not built yet: ") + s.m().missing()); return false; }
     return true;
 }
 
@@ -284,7 +283,7 @@ void terminal(Session& s) {
     const auto begin = std::chrono::steady_clock::now();
     const uint64_t guest_begin = s.m().clock.now();
     uint64_t lost = 0;
-    for (bool on = true; on && !s.m().missing() && !s.m().stopped();) {
+    for (bool on = true; on && !s.m().stopped();) {
         char in[64];
         const ssize_t n = read(0, in, sizeof in);
         for (ssize_t k = 0; k < n; k++) {
@@ -417,7 +416,6 @@ int main(int argc, char** argv) {
     } else {
         terminal(s);
         if (s.m().stopped()) std::puts("The guest switched itself off.");
-        if (s.m().missing()) { std::printf("Stopped: the guest needs something that is not built yet: %s\n", s.m().missing()); s.failed = true; }
     }
     return s.failed ? 1 : 0;
 }

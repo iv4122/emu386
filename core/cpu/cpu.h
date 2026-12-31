@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <csetjmp>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <vector>
 
 #include "../bus.h"
@@ -98,6 +100,18 @@ struct Flags {
     }
 };
 
+// A large array of zeros that takes real memory only where it is used.
+template <class T> class Lazy {
+public:
+    explicit Lazy(size_t count) : p_(static_cast<T*>(std::calloc(count, sizeof(T)))) { if (!p_) throw std::bad_alloc(); }
+    ~Lazy() { std::free(p_); }
+    Lazy(const Lazy&) = delete;
+    Lazy& operator=(const Lazy&) = delete;
+    T& operator[](size_t n) const { return p_[n]; }
+private:
+    T* p_;
+};
+
 struct Cpu;
 struct Insn;
 using Handler = void (*)(Cpu&, const Insn*);
@@ -161,7 +175,6 @@ struct Cpu {
     bool prot = false;                   // segments work the protected way: CR0.PE is on and this is not virtual 8086 mode
     bool big = false;                    // the code segment is 32-bit
     bool halted = false, shutdown = false;
-    const char* missing = nullptr;       // set together with shutdown: the guest used something not built yet
     enum Inhibit : uint8_t { NOTHING, INTERRUPTS, TRAPS };  // each one includes the ones before it
     Inhibit inhibit = NOTHING;  // what must not come before the next instruction: after STI interrupts, after MOV SS also the trace trap
     bool irq_line = false;   // an interrupt controller wants attention; irq_ack() returns the vector
@@ -264,14 +277,15 @@ struct Cpu {
 
     [[noreturn]] void fault(const Insn* i, int vector, uint32_t error = 0);
     [[noreturn]] void page_fault(const Insn* i, uint32_t la, uint32_t error) { cr2 = la; fault(i, EX_PF, error); }
-    [[noreturn]] void not_built(const char* what);  // stops the machine and says why
     // `i` is set for INT instructions only: a fault then belongs to that instruction. `error` is pushed if not negative.
     void interrupt(int vector, uint32_t return_eip, const Insn* i = nullptr, int64_t error = -1, bool is_fault = false);
 
     // --- finding code
-    static constexpr uint32_t kTableSize = 8192;
+    // Large enough for a whole operating system: Linux spent a quarter of the time decoding with 8192 entries and 8 MB.
+    static constexpr uint32_t kTableSize = 1u << 17;
+    static constexpr size_t kArenaSize = 32u << 20;
     struct Entry { uint32_t phys, tag; Block* block; };
-    std::vector<Entry> table = std::vector<Entry>(kTableSize, Entry{1, 0, nullptr});
+    Lazy<Entry> table{kTableSize};     // tag 0 is never valid
     static uint32_t slot(uint32_t phys) { return (phys ^ phys >> 13) & (kTableSize - 1); }
     // First instruction of the block at cs:eip if it is already decoded and nothing asks for attention, else null.
     EMU_INLINE const Insn* lookup() {
@@ -325,7 +339,7 @@ private:
     std::vector<CodeMap*> free_maps_;                  // unused ones, all zero
     static uint64_t map_bits(uint32_t from, uint32_t to) { return ~0ull << (from & 63) & ~0ull >> (63 - (to & 63)); }  // in one word
     void release_map(Page& pg);
-    std::vector<uint8_t> arena_;
+    Lazy<uint8_t> arena_{kArenaSize};
     size_t arena_used_ = 0;
 
     EMU_NOINLINE uint32_t read_slow(const Insn* i, int s, uint32_t off, uint32_t size);

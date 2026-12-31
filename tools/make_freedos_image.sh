@@ -56,7 +56,7 @@ wait 600 Installation of FreeDOS 1.4 is now complete
 run 5
 END
 
-# Start without a JEMM memory manager, which needs paging (milestone M4). Entry 4 becomes the normal way to start:
+# Start without a JEMM memory manager: faster, and few programs need one. Entry 4 becomes the normal way to start:
 # DOS in high memory, power saving, mouse and CD drive.
 "$emu" save "$work/freedos" "$work/disk.img"
 part="$work/disk.img@@32256"   # the partition starts at sector 63

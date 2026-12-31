@@ -273,14 +273,38 @@ void directed() {
 
 void models() {
     // POPF can set AC only from the 486 on, and ID only if there is CPUID. This is how programs recognise the processor.
-    for (Model model : {Model::I386, Model::I486}) {
+    for (Model model : {Model::I386, Model::I486, Model::Pentium}) {
         Machine m(2u << 20, model);
         m.put(0x10000, {0x66, 0x68, 0x00, 0x00, 0x24, 0x00,   // push dword 240000h
                         0x66, 0x9D, 0x66, 0x9C, 0x66, 0x58,   // popfd / pushfd / pop eax
                         0xF4});
         m.start(0x1000, 0);
         m.run(100);
-        EQUAL(m.r[EAX] & 0x240000, model == Model::I486 ? 0x40000 : 0);
+        EQUAL(m.r[EAX] & 0x240000, model == Model::Pentium ? 0x240000 : model == Model::I486 ? 0x40000 : 0);
+    }
+    {   // The Pentium names itself, and refuses model-specific registers that it doesn't have.
+        Machine m(2u << 20, Model::Pentium);
+        m.put(0x10000, {0x66, 0x31, 0xC0, 0x0F, 0xA2,         // xor eax,eax / cpuid
+                        0x66, 0x89, 0xC6, 0x66, 0x89, 0xCF,   // mov esi,eax / mov edi,ecx
+                        0x66, 0x53, 0x66, 0x52,               // push ebx / push edx
+                        0x66, 0x31, 0xC0, 0x40, 0x0F, 0xA2,   // xor eax,eax / inc ax / cpuid
+                        0xF4});
+        m.start(0x1000, 0);
+        m.run(100);
+        EQUAL(m.r[ESI], 1);
+        EQUAL(m.r[EDI], 0x6C65746E);                          // "ntel"
+        CHECK(std::memcmp(m.ram().data() + 0x17FF8, "ineIGenu", 8) == 0);
+        EQUAL(m.r[EAX], 0x52C);
+        EQUAL(m.r[EDX], 0x1BD);                               // FPU VME- DE PSE TSC MSR- PAE- MCE CX8
+    }
+    {
+        Machine m(2u << 20, Model::Pentium);
+        m.handler(EX_GP, 0x1000, 0x100);
+        m.put(0x10000, {0x66, 0xB9, 0x78, 0x56, 0x34, 0x12, 0x0F, 0x32, 0xF4});  // mov ecx,12345678h / rdmsr
+        m.put(0x10100, {0xF4});
+        m.start(0x1000, 0);
+        m.run(100);
+        EQUAL(m.last_vector, EX_GP);
     }
     // BSWAP, INVD, WBINVD, INVLPG, CMPXCHG and XADD exist on the 486, CPUID and RDTSC do not yet.
     const std::pair<std::vector<int>, bool> kCodes[] = {{{0x0F, 0xC8}, true}, {{0x0F, 0x08}, true}, {{0x0F, 0x09}, true}, {{0x0F, 0x01, 0x38}, true},
@@ -321,7 +345,7 @@ void protected_mode(const std::string& program, const std::string& expected) {
             m.step();
         }
         if (show_output) { std::fputs(got.c_str(), stdout); return; }
-        CHECK(end && !m.missing);
+        CHECK(end);
         std::istringstream a(got), b(want);
         for (std::string x, y; std::getline(b, y);) {
             if (y[0] == '#') break;

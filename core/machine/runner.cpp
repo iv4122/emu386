@@ -118,13 +118,12 @@ void Runner::loop() {
         bool idle;
         {
             std::unique_lock lock(mutex_);
-            const bool stopped = m.missing() || m.stopped();
+            const bool stopped = m.stopped();
             idle = paused_ || stopped;
             {
                 std::lock_guard status(status_mutex_);
                 status_.paused = paused_;
-                status_.off = m.stopped() && !m.missing();
-                status_.missing = m.missing() ? m.missing() : "";
+                status_.off = stopped;
                 status_.guest_ms = m.clock.now() / kMillisecond;
                 status_.sectors_read = m.ide.sectors_read();
                 status_.sectors_written = m.ide.sectors_written();

@@ -22,6 +22,11 @@ choose() {  # choose ORDER DRIVE_NAME: the same three drives, a different choice
         grep -a 'Booting from [A-Z]' "$work/$1.log" | head -1 | grep -q "$2"
     then echo "ok    boot order $1 starts $2"; else echo "FAIL  boot order $1"; cat "$work/$1.log"; fi
 }
+jemm() {  # jemm ENTRY: a start menu entry with a memory manager, which runs DOS in virtual 8086 mode with paging
+    if printf '%s\n' 'wait 30 Load FreeDOS (normal)' "key $1" 'key enter' 'wait 90 C:\>' 'run 0.5' 'type cls\n' 'type mem\n' 'wait 20 Total Expanded (EMS)' 'type halt\n' 'off 20' |
+        $emu "$image" --temporary --firmware "$src/firmware" --mips 25 --commands > "$work/jemm$1.log" 2>&1
+    then echo "ok    memory manager, entry $1"; else echo "FAIL  memory manager, entry $1"; cat "$work/jemm$1.log"; fi
+}
 ten_boots() {  # each boot adds a line to a file, then switches off
     local last=10; [ "$mode" = quick ] && last=2
     for ((n = 1; n <= last; n++)); do
@@ -34,7 +39,10 @@ ten_boots() {  # each boot adds a line to a file, then switches off
 {
     run floppy 'Do you want to proceed' --fda "$floppy" --boot a &
     ten_boots &
+    jemm 3 &
     if [ "$mode" = all ]; then
+        jemm 1 &
+        jemm 2 &
         run floppy-720k 'FreeDOS 1.4' --fda "$media/FloppyEdition/720k/x86BOOT.img" --boot a &
         run floppy-1200k 'FreeDOS 1.4' --fda "$media/FloppyEdition/120m/x86BOOT.img" --boot a &
         run cd-floppy-emulation 'preferred language' --cd "$legacy" --boot d &

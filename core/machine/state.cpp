@@ -93,7 +93,6 @@ uint64_t Machine::fingerprint() {
 }
 
 bool Machine::save_state(const std::string& path, const std::string& note, std::string& error) {
-    if (cpu.missing) { error = "the machine has stopped"; return false; }
     // The old state no longer fits once the disks get their new numbers.
     unlink(path.c_str());
     StateIo conf;

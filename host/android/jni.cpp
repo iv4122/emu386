@@ -141,7 +141,7 @@ NATIVE(jstring, status)(JNIEnv* env, jobject) {
     RUNNING(nullptr);
     const Runner::Status s = runner_->status();
     auto flag = [](bool b) { return b ? "true" : "false"; };
-    return text(env, std::string("{\"paused\":") + flag(s.paused) + ",\"off\":" + flag(s.off) + ",\"missing\":" + json_quote(s.missing) + ",\"mips\":" + std::to_string(s.mips) +
+    return text(env, std::string("{\"paused\":") + flag(s.paused) + ",\"off\":" + flag(s.off) + ",\"mips\":" + std::to_string(s.mips) +
                          ",\"busy\":" + std::to_string(s.busy) + ",\"guest_ms\":" + std::to_string(s.guest_ms) + ",\"read\":" + std::to_string(s.sectors_read) +
                          ",\"written\":" + std::to_string(s.sectors_written) + ",\"resets\":" + std::to_string(s.resets) + "}");
 }

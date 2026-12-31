@@ -17,6 +17,7 @@ Machine::Machine(MachineConfig c)
     map_io(&misc, 0x92, 1);
     map_io(&misc, 0xF0, 1);
     map_io(&misc, 0x402, 1);
+    map_io(&misc, 0x8900, 2);
     reset();
 }
 
@@ -42,7 +43,7 @@ void Machine::reset() {
 
 void Machine::run_for(uint64_t ns) {
     const uint64_t end = clock.now_ps() + ns * 1000;
-    while (clock.now_ps() < end && !cpu.missing) {
+    while (clock.now_ps() < end) {
         clock.run_due();
         if (reset_wanted_ || cpu.shutdown) {  // a shut-down CPU makes a PC reset
             resets_++;
@@ -50,6 +51,11 @@ void Machine::run_for(uint64_t ns) {
         }
         const uint64_t until = std::min(end, clock.next_ps());
         if (until > clock.now_ps()) clock.run_cpu(until);
+        if (off_wanted_) {  // only here, because the CPU finishes its block of instructions first
+            off_wanted_ = false;
+            cpu.halted = true;
+            cpu.eflags &= ~F_IF;
+        }
         if (cpu.halted && !cpu.shutdown && !(cpu.irq_line && cpu.eflags & F_IF)) clock.skip_to(std::min(end, clock.next_ps()));
     }
 }
@@ -142,6 +148,10 @@ void Machine::Misc::io_write(uint16_t port, uint32_t value, int) {
         if (value & 1 && !(port92 & 1)) m.request_reset();
         port92 = uint8_t(value);
         m.set_a20(1, value & 2);
+    } else if (port == 0x8900 || port == 0x8901) {  // power switch, used by our BIOS like the power register of a real chipset: bit 13 is "off"
+        if (port == 0x8900 || !(value & 0x20)) return;
+        m.off_wanted_ = true;
+        m.cpu.stop();
     } else if (port == 0xF0) {  // the handler of interrupt 13 has seen the coprocessor error
         m.pic.set(13, false);
         m.cpu.fpu.ignore_error = true;

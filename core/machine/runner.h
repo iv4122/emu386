@@ -47,7 +47,6 @@ public:
 
     struct Status {
         bool paused = false, off = false;   // off: the guest has switched itself off
-        std::string missing;                // the machine stopped because the guest needs this, which is not built yet
         uint32_t mips = 0;                  // current guest speed
         int busy = 0;                       // percent of the time the guest is not idle
         uint64_t guest_ms = 0, sectors_read = 0, sectors_written = 0, resets = 0;

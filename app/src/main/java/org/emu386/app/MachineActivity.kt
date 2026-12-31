@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyEvent
@@ -182,13 +181,7 @@ class MachineActivity : BaseActivity() {
     private fun look() {
         val s = JSONObject(Native.status() ?: return)
         speed.text = if (s.getBoolean("paused")) "paused" else "${s.getInt("mips")} million instructions/s, ${s.getInt("busy")}% busy"
-        val missing = s.getString("missing")
-        if (missing.isNotEmpty()) {
-            ready = false
-            Log.w("EMU386", "stopped: $missing")
-            dialog("The PC has stopped", "The system needs something this version of the emulator doesn't have yet: $missing.")
-                .setPositiveButton("Start again") { _, _ -> begin(false) }.setNegativeButton("Switch off") { _, _ -> off() }.setCancelable(false).show()
-        } else if (s.getBoolean("off")) {
+        if (s.getBoolean("off")) {
             Toast.makeText(this, "${image.name} has switched off", Toast.LENGTH_SHORT).show()
             off()
         }

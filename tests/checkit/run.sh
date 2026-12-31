@@ -70,7 +70,7 @@ mouse() {
     printf '%s\nrun 0.5\n' 'mouse 20 0' 'mouse 0 0 1' 'mouse 0 0 0' 'mouse 0 0 2' 'mouse 0 0 0' 'mouse 0 -250' 'mouse 0 250' 'mouse 0 250' 'mouse -250 0' 'mouse -250 0' 'mouse -250 0' 'mouse 250 0' 'mouse 250 0' 'mouse 250 0' 'mouse 250 0'
     echo 'run 1'; shot 20-mouse-2; echo text
 }
-benchmarks() { menu 2 0; echo 'run 12'; shot 41-benchmark-main-1; keys enter; echo 'run 5'; shot 41-benchmark-main-2; echo text; }
+benchmarks() { menu 2 0; echo "$end"; shot 41-benchmark-main-1; keys enter; echo 'gone 10 Press Any Key'; echo "$end"; keys enter; echo 'gone 10 Press Any Key'; echo 'run 5'; shot 41-benchmark-main-2; echo text; }
 benchmark_video() { menu 2 1; echo 'run 12'; shot 42-benchmark-video-1; keys enter; echo 'run 5'; shot 42-benchmark-video-2; echo text; }
 benchmark_disk() { menu 2 2; echo 'run 3'; keys enter; echo 'run 20'; shot 43-benchmark-disk-1; keys enter; echo 'run 5'; shot 43-benchmark-disk-2; echo text; }
 
@@ -80,7 +80,7 @@ benchmark_disk() { menu 2 2; echo 'run 3'; keys enter; echo 'run 20'; shot 43-be
     memory | session memory 4 &
     disk | session hard-disk 4 &
     floppy | session floppy 2 &
-    board | session system-board 6 &
+    board | session system-board 9 &
     clock | session clock 4 &
     video_memory | session video-memory 2 &
     video_text | session video-text 0 &

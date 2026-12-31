@@ -39,9 +39,8 @@ public:
 
     void run_for(uint64_t ns);  // guest time
     void request_reset() { reset_wanted_ = true; cpu.stop(); }
-    // Not null: the guest needs something that is not built yet, and the machine has stopped.
-    const char* missing() const { return cpu.missing; }
-    // Halted with interrupts off: nothing can wake the guest up again. This is how a BIOS without ACPI switches "off".
+    // The guest has switched itself off: halted with interrupts off, so nothing can wake it up again. The power switch
+    // (port 8900h) leaves the CPU in this state too.
     bool stopped() const { return cpu.halted && !(cpu.eflags & F_IF); }
     uint64_t resets() const { return resets_; }
 
@@ -77,7 +76,7 @@ private:
         uint64_t tsc() override { return m.clock.now_ps() / kTscPicoseconds; }
         void coprocessor_error() override { m.pic.set(13, true); }
     };
-    struct Misc : IoDevice {  // POST code, port 92h, coprocessor error, and the BIOS log
+    struct Misc : IoDevice {  // POST code, port 92h, coprocessor error, power switch, and the BIOS log
         Machine& m;
         uint8_t port92 = 0, post = 0;
         explicit Misc(Machine& machine) : m(machine) {}
@@ -89,7 +88,7 @@ private:
     std::vector<IoDevice*> ports_ = std::vector<IoDevice*>(0x10000, nullptr);
     std::array<uint8_t*, 16> shadow_read_{}, shadow_write_{};
     bool a20_[2] = {};
-    bool reset_wanted_ = false;
+    bool reset_wanted_ = false, off_wanted_ = false;
     uint64_t resets_ = 0;
 
 public:

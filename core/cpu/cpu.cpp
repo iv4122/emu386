@@ -6,13 +6,12 @@
 
 namespace emu {
 namespace {
-constexpr size_t kArenaSize = 8u << 20;
 constexpr int kMaxBlock = 32;
 enum : uint32_t { PAGE_PRESENT = 1, PAGE_WRITABLE = 2, PAGE_USER = 4, PAGE_ACCESSED = 0x20, PAGE_DIRTY = 0x40, PAGE_LARGE = 0x80 };
 enum : uint32_t { DR6_BD = 1u << 13, DR6_BS = 1u << 14 };
 }
 
-Cpu::Cpu(Bus& bus, Model m) : model(m), bus_(bus), pages_((bus.ram().size() + 4095) / 4096), arena_(kArenaSize) {
+Cpu::Cpu(Bus& bus, Model m) : model(m), bus_(bus), pages_((bus.ram().size() + 4095) / 4096) {
     tlb = &tlbs_[0];
     flush_tlb();
     reset();
@@ -44,7 +43,6 @@ void Cpu::reset() {
     cpl = 0;
     big = halted = shutdown = delivering_ = single = stepping_ = false;
     inhibit = NOTHING;
-    missing = nullptr;
     event = 0;
     update_mode();
     flush_code();
@@ -393,8 +391,8 @@ int Cpu::fetch(uint32_t at, uint8_t& out) {
 
 Block* Cpu::decode_block(uint32_t phys) {
     constexpr size_t kLargest = sizeof(Block) + sizeof(Insn) * (kMaxBlock + 1);
-    if (arena_used_ + kLargest > arena_.size()) flush_code();
-    Block* b = reinterpret_cast<Block*>(arena_.data() + arena_used_);
+    if (arena_used_ + kLargest > kArenaSize) flush_code();
+    Block* b = reinterpret_cast<Block*>(&arena_[arena_used_]);
     *b = Block{phys, 0, 0, nullptr, nullptr, {}};
     const uint32_t room = 0x1000 - ((seg[CS].base + eip) & 0xFFF);  // bytes left in this page
     const int max = single ? 1 : kMaxBlock;
@@ -490,12 +488,6 @@ void Cpu::fault(const Insn* i, int vector, uint32_t error) {
     _longjmp(jump_, 1);
 }
 
-void Cpu::not_built(const char* what) {
-    missing = what;
-    shutdown = halted = true;
-    _longjmp(jump_, 2);
-}
-
 void Cpu::on_fault() {
     if (single != stepping_) set_single(stepping_);  // the fault may have cut exec_one() short
     int vector = fault_vector_;
@@ -557,7 +549,7 @@ void Cpu::exec_one() {
 
 uint64_t Cpu::run(int64_t instructions) {
     budget = instructions;
-    if (_setjmp(jump_) == 1) on_fault();  // 2: not_built(), stops below because of `shutdown`
+    if (_setjmp(jump_)) on_fault();
     while (budget > 0 && !shutdown) {
         if (EMU_UNLIKELY(event || irq_line)) {
             if (stop_) {
