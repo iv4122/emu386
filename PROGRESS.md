@@ -160,3 +160,47 @@ Also missing until now: a key that is held down did not repeat. The keyboard doe
 
 CheckIt shows nonsense for the hard disk type in its CMOS table (-15229 cylinders). It looks the type up in a table that only
 old BIOSes had; the disk itself is found and tested correctly.
+
+## Iteration 7 - Android app (M3) (2026-12-31)
+
+**Done**
+- **The app**: list of PCs with picture and state, touch keyboard, touchpad mouse, settings, import, export, duplicate, reset,
+  delete, new empty disk, CD and floppy change while running. FreeDOS is part of the app (11.7 MB in total).
+- **Sessions**: the whole machine is saved when you leave, and continues later. Tied to the exact disk contents.
+- **Real time**: the guest clock follows the real one, and the guest speed adapts to what the phone can do.
+- **Power loss**: disk changes that never reached the storage are dropped after a restart instead of becoming garbage.
+- **Checks**: `tools/phone_app.sh` tests the app on the phone in about a minute. New PC tests for save states, real time and power loss.
+
+**Findings: the phone found what the PC tests could not**
+- *"The saved state is damaged"*, only on the phone: I set a file buffer after the first read. The PC's C library allows that,
+  Android's forgets what it had read ahead. Fixed.
+- *Crash when changing from one PC to another*: Android keeps the old screen for a moment, so two threads drew with the same
+  buffer. Now each has its own. The late "I am closed" of the old screen also paused the new PC. Fixed.
+- *Two-finger tap* was taken for a movement if the fingers were not level. Fixed.
+- FreeDOS packs from 256 MB to 7 MB, so it can be part of the app.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| M3 check on the phone | all passed, 69 s |
+| PC tests in three builds | 8 of 8 passed in each |
+| Interrupted sessions on the PC | 62, always with the same end |
+| Continue a session after a forced stop | 0.8 to 0.9 s, including the start of the app |
+| CheckIt mouse test by touch | passed |
+
+**Speed: why CheckIt had shown the same numbers on the PC and on the phone.** The tests use a clock that counts instructions, so that
+every run is repeatable. In the app the clock is real:
+
+| CheckIt 3.0 | Test clock (PC and phone) | App on the phone, real time |
+|---|---|---|
+| Dhrystones | 45,214 | **117,629** |
+| "MHz" as CheckIt estimates it | 629 | **1446** |
+| Compared to an IBM PC-XT | - | 342 times (processor), 404 times (math) |
+
+The app runs 52 to 121 million instructions per second, depending on what the guest does.
+
+**Known limits:** FreeDOS entries with JEMM need paging (M4), and the app says so. No real USB or Bluetooth mouse yet. DOS programs that
+wait in a loop keep one core busy.
+
+**M3 passed.**

@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0, M1 and M2 passed 2026-12-31. M3 is next. Version 8, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M3 passed 2026-12-31. M4 is next. Version 9, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -286,7 +286,34 @@ Passed on 2026-12-31. About 4,000 lines instead of the 5.5k estimated.
 
 - **Moved from M4 to M2:** protected mode without privilege changes, and the 486 instructions, because SeaBIOS needs both.
 - **Until M4** the `freedos` image starts without a JEMM memory manager, which needs paging. The menu entries for it stop the emulator with a message.
-- **Open, for M3 or M6:** if the whole phone loses power during a write, the newest changes can be damaged. Killing only the app is safe.
+- **Power loss of the whole phone:** solved in M3, see below.
+
+### M3 results
+Passed on 2026-12-31. The app and its connection to the core are about 2,400 lines.
+
+| Check, on the phone | Result |
+|---|---|
+| FreeDOS with touch keyboard | Yes, upright and sideways, with Shift, Ctrl and Alt for one key or locked |
+| Three images in the list | The chosen one starts each time, also in another order |
+| Import (`.zip`, `.img`), export, duplicate, new empty disk, reset, delete | Work. An exported original disk is identical to the byte |
+| Session | Continues after leaving the app, after Android has ended it, after a forced stop and after an app update. Less than 1 s |
+| Touchpad mouse | CheckIt's mouse test passes: both buttons and all four edges |
+| Second hard disk, CD, floppy change while running | Work, also with a saved session |
+| Guest clock | Follows real time: 1.00 s in 1.00 s |
+| CheckIt 3.0 speed in the app | 117,629 Dhrystones, 2.67 million Whetstones (without coprocessor) |
+| Save states on the PC | 62 interruptions of a FreeDOS session, always the same end as without interruption |
+
+**Rules decided in M3**
+- **A saved session belongs to the exact contents of its disks.** As soon as the guest writes again, the old session is refused.
+  Continuing with other contents would destroy the guest's file system. So there is one session per image, like closing the
+  lid of a laptop, and not a collection of save points.
+- **Power loss:** the app brings disk changes to the storage every 3 seconds. After a restart of the phone, changes that had not
+  arrived there are dropped, so the disk is a few seconds older but never holds garbage. If only the app dies, nothing is lost.
+- **Changing memory, second disk, CD or floppy of a paused PC** ends its session. The app asks first.
+- **Exports hold the disk, not the session.**
+
+**Known limits:** one PC runs at a time and pauses when you leave the app. A real USB or Bluetooth mouse is not supported yet (M10).
+DOS programs that wait in a loop keep one core busy.
 
 ## 7. Speed targets
 

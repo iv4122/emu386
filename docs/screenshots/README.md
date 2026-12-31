@@ -7,6 +7,11 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 
 | File | Shows | Taken on |
 |---|---|---|
+| `app-list.png`, `app-list-menu.png` | M3: the list of PCs, and what can be done with one | phone |
+| `app-freedos.png` | M3: FreeDOS in the app with the touch keyboard | phone |
+| `app-edit-landscape.png`, `app-keyboard-landscape.png` | M3: the FreeDOS editor sideways, without and with the keyboard | phone |
+| `app-checkit-benchmark.png` | M3: CheckIt's speed test in real time | phone |
+| `app-checkit-mouse.png` | M3: CheckIt's mouse test, passed with the touchpad | phone |
 | `phone-m0-speed-test.png` | M0: the test app after the 10-minute heat test | phone |
 | `phone-m2-freedos-boot-menu.png` | M2: start menu of the FreeDOS image | phone * |
 | `phone-m2-freedos-started.png` | M2: FreeDOS started, with mouse and CD drivers | phone * |
@@ -17,6 +22,6 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `pc-m2-freedos-installing.png` | M2: the FreeDOS installer writing to the virtual disk | PC |
 | `pc-m2-vga-256-colours.png` | M2: test picture in 320x400 with 256 colors | PC |
 
-\* The emulator ran on the phone as a command-line program and saved its own screen. The app gets a screen in M3.
+\* The emulator ran on the phone as a command-line program and saved its own screen.
 
 CheckIt's start screen is left out because it shows a serial number.

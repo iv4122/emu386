@@ -3,7 +3,12 @@
 Goal: run Windows 98, then 2000/XP, on an Android phone with an emulator written from scratch.
 See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHONE_REQUIREMENTS.md) and the [screenshots](docs/screenshots/README.md).
 
-**Now:** starts FreeDOS from floppy, hard disk and CD, on the PC and on the phone (command line only, the app follows in M3).
+**Now:** an Android app with a list of PCs. It runs FreeDOS with touch keyboard and mouse, and continues where you left off.
+Windows 98 needs the rest of the processor first (M4).
+
+| | | |
+|---|---|---|
+| ![List of PCs](docs/screenshots/app-list.png) | ![FreeDOS](docs/screenshots/app-freedos.png) | ![CheckIt](docs/screenshots/app-checkit-benchmark.png) |
 
 ## Build and test
 
@@ -35,8 +40,9 @@ tools/phone_checkit.sh FOLDER                                                 # 
 **Phone app** (Git Bash; JDK 17 is not on the PATH, so it is named here):
 ```
 export JAVA_HOME="$LOCALAPPDATA/Programs/jdk-17"
-./gradlew :app:assembleDebug
-tools/phone_m0.sh        # install, quick test, save the report
+./gradlew :app:assembleDebug   # FreeDOS goes into the app if images/freedos has been made
+tools/phone_app.sh       # install, then check the app on the phone, about one minute
+tools/phone_m0.sh        # speed test from M0
 tools/phone_m0.sh 600    # with the 10-minute heat test
 ```
 
