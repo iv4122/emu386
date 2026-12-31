@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 in progress: PC part done, phone tests waiting for the phone. Version 5, 2026-12-31.
+**Status:** M0 passed 2026-12-31. M1 in progress. Version 6, 2026-12-31.
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -202,17 +202,23 @@ Each one ends with a pass/fail check. The next does not start until it passes, u
 3. **Speed test:** a small dispatch loop with TLB lookups on a Cortex-A76 core for 10 minutes, to include thermal throttling.
 4. Record page size, CPU features, big-core numbers, OpenGL ES and Vulkan versions, and USB host support.
 
-**M0 results so far** (2026-12-31)
+**M0 results** (2026-12-31): passed
 
 | Check | PC (i7-11800H) | Phone |
 |---|---|---|
-| Speed test program gives the right answer | yes, x86-64 and ARM64 | waiting |
-| Interpreter, decoding every time | 162 million instructions/s | waiting |
-| Interpreter with decoded cache | 310 million/s | waiting (needs 100) |
-| Upper limit for a JIT (native code, memory through the TLB) | 6500 million/s | waiting |
-| JIT memory in a real app | - | waiting |
+| Speed test program gives the right answer | yes, x86-64 and ARM64 | yes |
+| Interpreter, decoding every time | 162 million instructions/s | 93 million/s |
+| Interpreter with decoded cache | 310 million/s | **177 million/s** (needed 100) |
+| Upper limit for a JIT (native code, memory through the TLB) | 6500 million/s | 3340 million/s |
+| JIT memory in a real app | - | **works**: `mprotect` switching, `memfd` and ASharedMemory with two views, and RWX |
+| Slowdown after 10 minutes at full load | - | **none**, battery at 27 °C |
+| Changing already translated code | - | 0.2 µs with two views, 4.5 µs with `mprotect` switching |
+| Graphics, USB host | - | OpenGL ES 3.2, Vulkan 1.3, USB host supported |
+| Memory page size, ARM features | - | 4 KB; atomics and half-precision yes, FlagM and JSCVT no |
 
-The decoded cache nearly doubles the speed, so M1 uses it.
+- The decoded cache nearly doubles the speed, so M1 uses it.
+- The JIT uses `memfd` with two views: fast to patch, and never writable and executable at the same address.
+- The test covers few instruction types, so the real interpreter will be slower than 177. The estimate of 50-100 for M6 stays.
 
 If no JIT memory method works, Stage A continues on the interpreter, and **Stages C and D are dropped**: they are not realistic without a JIT.
 
