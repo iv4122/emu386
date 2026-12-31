@@ -15,7 +15,7 @@ build() {
     # The change is committed in the copy: otherwise the version text gets the time and the name of this computer.
     { patch -s -d "$work" -p1 < "$here/firmware/$1.patch" && git -C "$work" -c user.name=emu386 -c user.email=emu386@localhost commit -qam emu386; } &&
     make -s -C "$work" EXTRAVERSION=-emu386 olddefconfig >/dev/null && make -s -j 8 -C "$work" PYTHON=python3 EXTRAVERSION=-emu386 "out/$2" > "$work/log" 2>&1 &&
-    cp "$work/out/$2" "$here/firmware/$1.bin" || { tail -20 "$work/log"; exit 1; }
+    cp "$work/out/$2" "$here/firmware/$1.bin" || { tail -20 "$work/log"; echo "$2 was NOT built"; rm -rf "$work"; exit 1; }
     rm -rf "$work"
 }
 build bios bios.bin & a=$!

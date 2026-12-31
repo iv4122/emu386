@@ -12,3 +12,47 @@
  
      irq_disable();
      for (;;)
+--- a/src/config.h
++++ b/src/config.h
+@@ -9,7 +9,7 @@
+ //#define BUILD_CPUNAME8 "QEMUCPU "
+ //#define BUILD_APPNAME6 "QEMU  "
+ //#define BUILD_APPNAME4 "QEMU"
+-#define BUILD_APPNAME  "Bochs"
++#define BUILD_APPNAME  "emu386"
+ #define BUILD_CPUNAME8 "BOCHSCPU"
+ #define BUILD_APPNAME6 "BOCHS "
+ #define BUILD_APPNAME4 "BXPC"
+--- a/src/fw/smbios.c
++++ b/src/fw/smbios.c
+@@ -161,7 +161,7 @@
+     } while (0)
+ 
+ /* Type 0 -- BIOS Information */
+-#define RELEASE_DATE_STR "01/01/2011"
++#define RELEASE_DATE_STR "06/23/1999"
+ static void *
+ smbios_init_type_0(void *start)
+ {
+--- a/src/hw/floppy.c
++++ b/src/hw/floppy.c
+@@ -171,6 +171,8 @@
+     }
+ 
+     enable_hwirq(6, FUNC16(entry_0e));
++    // Not in reset, or Windows 98 does not find the controller
++    outb(FLOPPY_DOR_RESET, PORT_FD_DOR);
+ }
+ 
+ // Find a floppy type that matches a given image size.
+@@ -218,6 +220,10 @@
+     dprintf(2, "Floppy_disable_controller\n");
+     // Clear the reset bit (enter reset state) and clear 'enable IRQ and DMA'
+     floppy_dor_mask(FLOPPY_DOR_IRQ | FLOPPY_DOR_RESET, 0);
++    // Do not leave it in reset, see floppy_setup(). FloppyDOR still says
++    // "reset", so the next access starts from the beginning.
++    usleep(4);
++    outb(FLOPPY_DOR_RESET, PORT_FD_DOR);
+ }
+ 
+ static int
