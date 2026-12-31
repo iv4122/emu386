@@ -3,9 +3,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -23,12 +25,14 @@ int failures = 0;
 struct TestBus : Bus {
     using Bus::Bus;
     std::function<uint32_t(uint16_t)> on_read;
+    std::function<void(uint16_t, uint32_t)> on_write;
     uint32_t io_read(uint16_t port, int size) override { return on_read ? on_read(port) : Bus::io_read(port, size); }
+    void io_write(uint16_t port, uint32_t value, int size) override { if (on_write) on_write(port, value); else Bus::io_write(port, value, size); }
 };
 
 struct Machine : TestBus, Cpu {
     int vector = 0x20, acks = 0;
-    explicit Machine(uint32_t ram = 2u << 20) : TestBus(ram), Cpu(static_cast<Bus&>(*this)) {}
+    explicit Machine(uint32_t ram = 2u << 20, Model model = Model::I386) : TestBus(ram), Cpu(static_cast<Bus&>(*this), model) {}
     int irq_ack() override { acks++; irq_line = false; return vector; }
 
     void put(uint32_t at, std::initializer_list<int> bytes) { for (int b : bytes) ram()[at++] = uint8_t(b); }
@@ -244,6 +248,70 @@ void directed() {
     }
 }
 
+void models() {
+    // POPF can set AC only from the 486 on, and ID only if there is CPUID. This is how programs recognise the processor.
+    for (Model model : {Model::I386, Model::I486}) {
+        Machine m(2u << 20, model);
+        m.put(0x10000, {0x66, 0x68, 0x00, 0x00, 0x24, 0x00,   // push dword 240000h
+                        0x66, 0x9D, 0x66, 0x9C, 0x66, 0x58,   // popfd / pushfd / pop eax
+                        0xF4});
+        m.start(0x1000, 0);
+        m.run(100);
+        EQUAL(m.r[EAX] & 0x240000, model == Model::I486 ? 0x40000 : 0);
+    }
+    // BSWAP, INVD, WBINVD, INVLPG, CMPXCHG and XADD exist on the 486, CPUID and RDTSC do not yet.
+    const std::pair<std::vector<int>, bool> kCodes[] = {{{0x0F, 0xC8}, true}, {{0x0F, 0x08}, true}, {{0x0F, 0x09}, true}, {{0x0F, 0x01, 0x38}, true},
+                                                                  {{0x0F, 0xB1, 0xC0}, true}, {{0x0F, 0xC1, 0xC0}, true}, {{0x0F, 0xA2}, false}, {{0x0F, 0x31}, false}};
+    for (const auto& [code, exists] : kCodes) {
+        Machine m(2u << 20, Model::I486);
+        m.handler(EX_UD, 0x1000, 0x100);
+        for (uint32_t k = 0; k < 8; k++) m.put(0x10000 + k, {0xF4});
+        for (size_t k = 0; k < code.size(); k++) m.put(uint32_t(0x10000 + k), {code[k]});
+        m.put(0x10100, {0xF4});
+        m.start(0x1000, 0);
+        m.run(10);
+        CHECK(m.halted);
+        EQUAL(m.last_vector, exists ? -1 : EX_UD);
+    }
+    // What belongs to M4 stops the machine with a message, not with wrong results.
+    Machine m(2u << 20, Model::I486);
+    m.put(0x10000, {0x66, 0xB8, 0x01, 0x00, 0x00, 0x80, 0x0F, 0x22, 0xC0, 0xF4});  // mov eax,80000001h / mov cr0,eax
+    m.start(0x1000, 0);
+    m.run(10);
+    CHECK(m.shutdown && m.missing && std::string(m.missing).find("paging") != std::string::npos);
+}
+
+// tests/pmode/pmode.asm prints the result of about 50 protected-mode cases. The expected text comes from Bochs.
+void protected_mode(const std::string& program, const std::string& expected) {
+    std::ifstream p(program, std::ios::binary), e(expected);
+    const std::string code((std::istreambuf_iterator<char>(p)), {}), want((std::istreambuf_iterator<char>(e)), {});
+    CHECK(code.size() > 1000 && want.size() > 1000);
+    for (bool single : {false, true}) {  // in blocks, and one freshly decoded instruction at a time
+        Machine m(2u << 20, Model::I486);
+        std::string got;
+        bool end = false;
+        m.on_write = [&](uint16_t port, uint32_t v) {
+            if (port != 0xE9) return;
+            got += char(v);
+            if (v == '#') { end = true; m.stop(); }
+        };
+        std::copy(code.begin(), code.end(), m.ram().begin() + 0x10100);
+        m.start(0x1000, 0x100, 0xFFFE);
+        for (int n = 0; n < 1000000 && !end && !m.shutdown; n++) {
+            if (!single) { m.run(1000); continue; }
+            m.flush_code();
+            m.step();
+        }
+        CHECK(end && !m.missing);
+        std::istringstream a(got), b(want);
+        for (std::string x, y; std::getline(b, y);) {
+            if (y[0] == '#') break;
+            if (!std::getline(a, x)) x.clear();
+            if (x != y) { failures++; std::printf("FAIL protected mode%s\n  got  %s\n  want %s\n", single ? ", single steps" : "", x.c_str(), y.c_str()); }
+        }
+    }
+}
+
 // Runs the same random program twice, in blocks and one freshly decoded instruction at a time.
 // The results must agree, including code that overwrites itself, faults, tracing and interrupts.
 struct Snapshot {
@@ -347,11 +415,14 @@ void random_programs(int seeds, int first) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    // test_cpu [PROGRAMS [FIRST]]: with FIRST, shows the last instructions before a difference
-    verbose = argc > 2;
+    // test_cpu PMODE.COM EXPECTED.TXT [PROGRAMS [FIRST]]: with FIRST, shows the last instructions before a difference
+    if (argc < 3) { std::puts("usage: test_cpu PMODE.COM EXPECTED.TXT [PROGRAMS [FIRST]]"); return 2; }
+    verbose = argc > 4;
     directed();
+    models();
+    protected_mode(argv[1], argv[2]);
     guest_program();
-    random_programs(argc > 1 ? std::atoi(argv[1]) : 1500, verbose ? std::atoi(argv[2]) : 1);
+    random_programs(argc > 3 ? std::atoi(argv[3]) : 1500, verbose ? std::atoi(argv[4]) : 1);
     std::printf(failures ? "%d checks failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

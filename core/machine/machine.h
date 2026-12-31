@@ -1,0 +1,96 @@
+// The PC: memory map, port dispatch and main loop around the CPU and the devices.
+#pragma once
+#include <array>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "../devices/dma.h"
+#include "../devices/floppy.h"
+#include "../devices/fwcfg.h"
+#include "../devices/ide.h"
+#include "../devices/keyboard.h"
+#include "../devices/pci.h"
+#include "../devices/pic.h"
+#include "../devices/pit.h"
+#include "../devices/rtc.h"
+#include "../devices/vga.h"
+#include "../disk/disk.h"
+#include "clock.h"
+
+namespace emu {
+
+struct MachineConfig {
+    uint32_t ram_mb = 64;
+    std::string boot = "cda";  // boot order: c = hard disk, d = CD, a = floppy
+    std::unique_ptr<Disk> hard_disk[2], cd, floppy[2];
+    std::vector<uint8_t> bios, vga_bios;
+    int64_t start_time = 928281600;  // clock at power-on, seconds since 1970 in local time (2 June 1999)
+    uint32_t mips = 100;             // guest speed that the guest clock is based on
+    std::function<void(char)> bios_log;
+};
+
+class Machine : public Bus {
+public:
+    explicit Machine(MachineConfig config);
+
+    void run_for(uint64_t ns);  // guest time
+    void request_reset() { reset_wanted_ = true; cpu.stop(); }
+    // Not null: the guest needs something that is not built yet, and the machine has stopped.
+    const char* missing() const { return cpu.missing; }
+    // Halted with interrupts off: nothing can wake the guest up again. This is how a BIOS without ACPI switches "off".
+    bool stopped() const { return cpu.halted && !(cpu.eflags & F_IF); }
+    uint64_t resets() const { return resets_; }
+
+    void set_shadow(int block, bool read_ram, bool write_ram);  // 16 KB blocks from C0000
+    void set_a20(int source, bool open);                        // opened by either the keyboard controller or port 92h
+    void dma_read(uint32_t phys, void* data, size_t size);      // a device reads memory
+
+    // Bus
+    uint8_t* page(uint32_t phys, bool write) override;
+    uint32_t mmio_read(uint32_t phys, int size) override;
+    void mmio_write(uint32_t phys, uint32_t value, int size) override;
+    uint32_t io_read(uint16_t port, int size) override;
+    void io_write(uint16_t port, uint32_t value, int size) override;
+    void map_io(IoDevice* device, uint16_t first, int count);
+
+    MachineConfig config;
+
+private:
+    struct SystemCpu : Cpu {
+        Machine& m;
+        SystemCpu(Machine& machine) : Cpu(machine, Model::I486), m(machine) {}
+        int irq_ack() override { return m.pic.ack(); }
+    };
+    struct Misc : IoDevice {  // POST code, port 92h and the BIOS log
+        Machine& m;
+        uint8_t port92 = 0, post = 0;
+        explicit Misc(Machine& machine) : m(machine) {}
+        uint32_t io_read(uint16_t port, int size) override;
+        void io_write(uint16_t port, uint32_t value, int size) override;
+    };
+    void reset();
+    std::vector<IoDevice*> ports_ = std::vector<IoDevice*>(0x10000, nullptr);
+    std::array<uint8_t*, 16> shadow_read_{}, shadow_write_{};
+    bool a20_[2] = {};
+    bool reset_wanted_ = false;
+    uint64_t resets_ = 0;
+
+public:
+    SystemCpu cpu;
+    Clock clock;
+    Pic pic;
+    Pit pit;
+    Dma dma;
+    Rtc rtc;
+    Keyboard keyboard;
+    Pci pci;
+    Ide ide;
+    Floppy floppy;
+    Vga vga;
+    FwCfg fw_cfg;
+    Misc misc;
+};
+
+}  // namespace emu

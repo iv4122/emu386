@@ -1,0 +1,52 @@
+flat segment above 1 MB: 12345678 
+last bytes of a small segment: 000000A1 
+dword across the limit: fault: 0000000D 00000000 00000006 
+byte past the limit: fault: 0000000D 00000000 00000006 
+read-only segment, read: 000000FA 
+read-only segment, write: fault: 0000000D 00000000 00000006 
+read-only segment, read and change: fault: 0000000D 00000000 00000006 
+null selector, load: 00000003 
+null selector, use: fault: 0000000D 00000000 00000004 
+null selector in SS: fault: 0000000D 00000000 00000002 
+segment not present: fault: 0000000B 00000038 00000004 
+segment not present, POP: fault: 0000000B 00000038 00000002 
+stack segment not present: fault: 0000000C 00000038 00000004 
+read-only stack segment: fault: 0000000D 00000030 00000004 
+stack segment with a wrong RPL: fault: 0000000D 00000010 00000004 
+selector outside the GDT: fault: 0000000D 00000090 00000004 
+system descriptor in DS: fault: 0000000D 00000060 00000004 
+execute-only segment in DS: fault: 0000000D 00000048 00000004 
+data segment of level 3: 0000005B 
+expand-down segment, inside: 00000007 
+expand-down segment, below: fault: 0000000D 00000000 00000006 
+expand-down segment, above: fault: 0000000D 00000000 00000006 
+read through CS: 000000FA 
+write through CS: fault: 0000000D 00000000 00000000 
+descriptor gets its accessed bit: 00000092 00000093 
+jump to a data segment: fault: 0000000D 00000010 00000000 
+jump past the limit: fault: 0000000D 00000000 00000000 
+jump to a null selector: fault: 0000000D 00000000 00000000 
+jump to code that is not present: fault: 0000000B 00000088 00000000 
+call into conforming code: 00000050 
+RETF that drops 8 bytes: 00000000 
+16-bit code: 00000002 00000001 
+16-bit stack segment: 00000004 
+stack segment limit: fault: 0000000C 00000000 00000011 
+REP MOVSB stops at the limit: fault: 0000000D 00000000 00000019 00000015 00000010 
+INT through a 32-bit gate: 00000004 00000000 
+INT through a 16-bit gate: 00000004 00000000 
+INT with an empty gate: fault: 0000000D 00000192 00000000 
+INT with a gate that is not present: fault: 0000000B 0000019A 00000000 
+INT past the end of the table: fault: 0000000D 00000202 00000000 
+INT3: fault: 00000003 00000000 00000001 
+divide by zero: fault: 00000000 00000000 00000002 
+BOUND: fault: 00000005 00000000 00000005 
+undefined instruction: fault: 00000006 00000000 00000000 
+LDT: 00000060 CAFE1234 
+selector outside the LDT: fault: 0000000D 00000014 00000004 
+LLDT with a data segment: fault: 0000000D 00000010 00000004 
+no LDT: fault: 0000000D 0000000C 00000009 
+LTR marks the task busy: 00000068 0000008B 
+LTR with a busy task: fault: 0000000D 00000068 00000004 
+BSWAP, XADD, CMPXCHG: 44332211 00000001 00000006 00000001 00000006 00000000 00000077 
+4 GB limit in real mode: 12345678

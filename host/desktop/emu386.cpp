@@ -1,0 +1,404 @@
+// The emulator on the PC, without a window: a terminal view, and commands for automatic runs.
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <iostream>
+#include <map>
+#include <sys/stat.h>
+#include <termios.h>
+#include <thread>
+#include <unistd.h>
+
+#include "machine/library.h"
+#include "machine/machine.h"
+#include "util/png.h"
+
+using namespace emu;
+
+namespace {
+
+const char* const kUsage = R"(Usage:
+  emu386 IMAGE [options]         start a system: a folder with machine.json, or a plain .img file
+  emu386 [options]               start without a hard disk
+  emu386 list FOLDER             show the systems in a folder
+  emu386 new IMAGE MEGABYTES [NAME [SYSTEM]]   make a folder with an empty hard disk
+  emu386 reset IMAGE             forget everything the guest changed
+  emu386 save IMAGE NEW.img      write original plus changes as a new disk image
+
+Options:
+  --hdb FILE  --cd FILE  --fda FILE  --fdb FILE   more drives (original files are never changed)
+  --boot ORDER      c = hard disk, d = CD, a = floppy, for example "dc"
+  --ram MB          memory
+  --mips N          guest speed in million instructions per second (default 100)
+  --temporary       start from the current state, but throw new changes to the hard disk away at the end
+  --changes FILE    where changes to a plain .img file are kept (default: thrown away)
+  --firmware DIR    folder with bios.bin and vgabios.bin
+  --bios-log        show the messages of the BIOS
+  --commands        read commands from the standard input instead of showing the screen. "help" lists them
+)";
+
+const char* const kCommands = R"(  run SECONDS            let guest time pass
+  wait SECONDS TEXT      until TEXT is on the screen, fails after SECONDS of guest time
+  gone SECONDS TEXT      until TEXT is no longer on the screen
+  type TEXT              \n is Enter, \t is Tab, \e is Esc, \\ is \
+  off SECONDS            until the guest has switched itself off, fails after SECONDS of guest time
+  key NAME               for example enter, f8, down, ctrl+alt+delete
+  text                   print the screen
+  shot FILE.png          save a picture
+  fda FILE, cd FILE      change the medium ("none" = empty)
+  status                 guest time, disk activity, CPU state
+  memory ADDRESS COUNT   show guest memory, numbers in hex
+  quit
+)";
+
+// --- keys
+
+const std::map<std::string, uint16_t> kKeys = {
+    {"esc", 0x01}, {"backspace", 0x0E}, {"tab", 0x0F}, {"enter", 0x1C}, {"ctrl", 0x1D}, {"shift", 0x2A}, {"alt", 0x38}, {"space", 0x39},
+    {"capslock", 0x3A}, {"f1", 0x3B}, {"f2", 0x3C}, {"f3", 0x3D}, {"f4", 0x3E}, {"f5", 0x3F}, {"f6", 0x40}, {"f7", 0x41}, {"f8", 0x42},
+    {"f9", 0x43}, {"f10", 0x44}, {"f11", 0x57}, {"f12", 0x58}, {"numlock", 0x45}, {"scrolllock", 0x46}, {"up", 0xE048}, {"down", 0xE050},
+    {"left", 0xE04B}, {"right", 0xE04D}, {"home", 0xE047}, {"end", 0xE04F}, {"pageup", 0xE049}, {"pagedown", 0xE051}, {"insert", 0xE052},
+    {"delete", 0xE053}, {"win", 0xE05B}, {"print", 0xE037}, {"pause", 0xE11D},
+};
+
+// Key and Shift state for a character on a US keyboard
+bool find_character(char c, uint16_t& code, bool& shift) {
+    static const char* const kPlain = "\0\x1B" "1234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+    static const char* const kShift = "\0\x1B" "!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+    for (int n = 1; n < 58; n++) {
+        if (n == 0x37) continue;  // * of the number pad
+        if (c && (kPlain[n] == c || kShift[n] == c)) { code = uint16_t(n); shift = kPlain[n] != c; return true; }
+    }
+    return false;
+}
+
+// --- one running machine
+
+struct Session {
+    std::unique_ptr<Machine> machine;
+    bool failed = false;
+
+    Machine& m() { return *machine; }
+    double host_seconds = 0;  // spent emulating
+    void run(uint64_t ns) {
+        const auto t = std::chrono::steady_clock::now();
+        m().run_for(ns);
+        host_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+    }
+    void press(const std::vector<uint16_t>& codes) {
+        for (uint16_t c : codes) m().keyboard.key(c, true);
+        settle();
+        for (auto it = codes.rbegin(); it != codes.rend(); ++it) m().keyboard.key(*it, false);
+        settle();
+    }
+    void settle() {  // lets the guest fetch the key codes
+        for (int n = 0; n < 200; n++) {
+            run(10 * kMillisecond);
+            if (!m().keyboard.typing()) break;
+        }
+        run(10 * kMillisecond);
+    }
+    void type(char c) {
+        uint16_t code;
+        bool shift;
+        if (!find_character(c, code, shift)) return;
+        if (shift) press({0x2A, code});
+        else press({code});
+    }
+    bool on_screen(const std::string& text) {
+        for (const std::string& line : m().vga.cells().lines())
+            if (line.find(text) != std::string::npos) return true;
+        return false;
+    }
+    bool wait(double seconds, const std::string& text, bool there) {
+        const uint64_t end = m().clock.now() + uint64_t(seconds * 1e9);
+        while (on_screen(text) != there) {
+            if (m().clock.now() >= end || m().missing()) return false;
+            run(50 * kMillisecond);
+        }
+        return true;
+    }
+    bool wait_off(double seconds) {
+        const uint64_t end = m().clock.now() + uint64_t(seconds * 1e9);
+        while (!m().stopped() && m().clock.now() < end && !m().missing()) run(50 * kMillisecond);
+        return m().stopped();
+    }
+    void print_screen() {
+        const auto lines = m().vga.cells().lines();
+        if (lines.empty()) { std::puts("(graphics mode)"); return; }
+        size_t last = lines.size();
+        while (last && lines[last - 1].empty()) last--;
+        for (size_t n = 0; n < last; n++) std::printf("|%s\n", lines[n].c_str());
+    }
+};
+
+std::string temporary_folder() {
+    const char* t = std::getenv("TMPDIR");
+    return t && *t ? t : "/tmp";
+}
+std::unique_ptr<Disk> open_medium(const std::string& path, bool cd, std::string& error) {
+    return Disk::open(path, cd ? Disk::Changes::None : Disk::Changes::Temporary, "", error, temporary_folder());
+}
+
+// Returns false to quit.
+bool run_command(Session& s, const std::string& line) {
+    std::string verb, rest;
+    const size_t space = line.find(' ');
+    verb = line.substr(0, space);
+    if (space != std::string::npos) rest = line.substr(space + 1);
+    auto seconds = [&]() {
+        char* end;
+        const double v = std::strtod(rest.c_str(), &end);
+        rest = *end == ' ' ? end + 1 : end;
+        return v;
+    };
+    auto result = [&](bool ok, const std::string& why) {
+        if (!ok) { s.failed = true; std::printf("FAILED: %s\n", why.c_str()); }
+    };
+    if (verb.empty() || verb[0] == '#') return true;
+    if (verb == "quit") return false;
+    if (verb == "help") std::fputs(kCommands, stdout);
+    else if (verb == "run") s.run(uint64_t(seconds() * 1e9));
+    else if (verb == "wait" || verb == "gone") {
+        const double t = seconds();
+        const bool ok = s.wait(t, rest, verb == "wait");
+        result(ok, line);
+        if (!ok) s.print_screen();
+    } else if (verb == "off") {
+        const bool ok = s.wait_off(seconds());
+        result(ok, line);
+        if (!ok) s.print_screen();
+    } else if (verb == "type") {
+        for (size_t n = 0; n < rest.size(); n++) {
+            char c = rest[n];
+            if (c == '\\' && n + 1 < rest.size()) { c = rest[++n]; c = c == 'n' ? '\n' : c == 't' ? '\t' : c == 'e' ? '\x1B' : c; }
+            s.type(c);
+        }
+    } else if (verb == "key") {
+        std::vector<uint16_t> codes;
+        for (size_t at = 0; at <= rest.size();) {
+            const size_t plus = std::min(rest.find('+', at + 1), rest.size());
+            const std::string name = rest.substr(at, plus - at);
+            uint16_t code;
+            bool shift;
+            if (const auto it = kKeys.find(name); it != kKeys.end()) codes.push_back(it->second);
+            else if (name.size() == 1 && find_character(name[0], code, shift)) codes.push_back(code);
+            else { result(false, "unknown key " + name); return true; }
+            at = plus + 1;
+        }
+        s.press(codes);
+    } else if (verb == "text") s.print_screen();
+    else if (verb == "shot") {
+        Frame f;
+        s.m().vga.render(f);
+        const auto png = encode_png(f.width, f.height, f.rgb.data());
+        result(write_file(rest, png.data(), png.size()), rest);
+    } else if (verb == "fda" || verb == "cd") {
+        std::string error;
+        std::unique_ptr<Disk> d;
+        if (rest != "none") d = open_medium(rest, verb == "cd", error);
+        result(rest == "none" || d, error);
+        if (rest == "none" || d) { if (verb == "cd") s.m().ide.set_cd(std::move(d)); else s.m().floppy.set_disk(0, std::move(d)); }
+    } else if (verb == "status") {
+        const Cpu& c = s.m().cpu;
+        std::printf("guest time %.2f s, %llu sectors read, %llu written, %llu resets, CS:EIP %04X:%08X SS:ESP %04X:%08X EFLAGS %08X CR0 %08X%s\n", double(s.m().clock.now()) / 1e9,
+                    (unsigned long long)s.m().ide.sectors_read(), (unsigned long long)s.m().ide.sectors_written(), (unsigned long long)s.m().resets(),
+                    c.seg[CS].sel, c.eip, c.seg[SS].sel, c.r[ESP], c.get_eflags(), c.cr0, c.halted ? " halted" : "");
+        const double millions = double(s.m().clock.instructions()) / 1e6;
+        std::printf("%.0f million instructions in %.2f s of real time = %.0f million/s\n", millions, s.host_seconds, millions / std::max(s.host_seconds, 1e-9));
+    } else if (verb == "memory") {
+        char* end;
+        uint32_t at = uint32_t(std::strtoul(rest.c_str(), &end, 16));
+        std::vector<uint8_t> data(std::min(std::strtoul(end, nullptr, 16), 0x10000ul));
+        s.m().dma_read(at, data.data(), data.size());
+        for (size_t n = 0; n < data.size(); n++) {
+            if (n % 16 == 0) std::printf("%s%08X:", n ? "\n" : "", uint32_t(at + n));
+            std::printf(" %02X", data[n]);
+        }
+        std::puts("");
+    } else {
+        result(false, "unknown command " + verb);
+    }
+    if (s.m().missing()) { result(false, std::string("the guest needs something that is not built yet: ") + s.m().missing()); return false; }
+    return true;
+}
+
+// --- terminal view
+
+void draw(const TextScreen& t, std::string& previous) {
+    static constexpr int kAnsi[8] = {0, 4, 2, 6, 1, 5, 3, 7};
+    std::string out = "\x1B[H";
+    if (!t.columns) out += "\x1B[0m(graphics mode)\x1B[J";
+    for (int y = 0; y < t.rows; y++) {
+        int last = -1;
+        for (int x = 0; x < t.columns; x++) {
+            const uint16_t cell = t.cells[size_t(y * t.columns + x)];
+            if (const int a = cell >> 8; a != last) {
+                out += "\x1B[" + std::to_string((a & 8 ? 90 : 30) + kAnsi[a & 7]) + ";" + std::to_string(40 + kAnsi[a >> 4 & 7]) + "m";
+                last = a;
+            }
+            out += TextScreen::utf8(uint8_t(cell));
+        }
+        out += "\x1B[0m\x1B[K\r\n";
+    }
+    if (t.columns && t.cursor >= 0 && t.cursor < t.columns * t.rows)
+        out += "\x1B[" + std::to_string(t.cursor / t.columns + 1) + ";" + std::to_string(t.cursor % t.columns + 1) + "H";
+    if (out == previous) return;
+    previous = out;
+    std::fwrite(out.data(), 1, out.size(), stdout);
+    std::fflush(stdout);
+}
+
+void terminal(Session& s) {
+    termios old{}, raw{};
+    tcgetattr(0, &old);
+    raw = old;
+    cfmakeraw(&raw);
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+    tcsetattr(0, TCSANOW, &raw);
+    std::fputs("\x1B]0;emu386 - Ctrl+] quits\x07\x1B[2J", stdout);
+    std::string shown;
+    const auto begin = std::chrono::steady_clock::now();
+    const uint64_t guest_begin = s.m().clock.now();
+    uint64_t lost = 0;
+    for (bool on = true; on && !s.m().missing() && !s.m().stopped();) {
+        char in[64];
+        const ssize_t n = read(0, in, sizeof in);
+        for (ssize_t k = 0; k < n; k++) {
+            static const std::map<std::string, const char*> kSequences = {
+                {"[A", "up"}, {"[B", "down"}, {"[C", "right"}, {"[D", "left"}, {"[H", "home"}, {"[F", "end"}, {"[5~", "pageup"}, {"[6~", "pagedown"},
+                {"[2~", "insert"}, {"[3~", "delete"}, {"OP", "f1"}, {"OQ", "f2"}, {"OR", "f3"}, {"OS", "f4"}, {"[15~", "f5"}, {"[17~", "f6"},
+                {"[18~", "f7"}, {"[19~", "f8"}, {"[20~", "f9"}, {"[21~", "f10"}, {"[23~", "f11"}, {"[24~", "f12"}};
+            const char c = in[k];
+            if (c == 0x1D) { on = false; break; }
+            if (c == 0x1B && k + 1 < n) {
+                bool found = false;
+                for (const auto& [text, name] : kSequences)
+                    if (std::string(in + k + 1, size_t(n - k - 1)).compare(0, text.size(), text) == 0) { s.press({kKeys.at(name)}); k += ssize_t(text.size()); found = true; break; }
+                if (found) continue;
+            }
+            if (c == '\r') s.type('\n');
+            else if (c == 0x7F) s.type('\b');
+            else if (c > 0 && c < 27 && c != '\t') { uint16_t code; bool shift; find_character(char('a' + c - 1), code, shift); s.press({0x1D, code}); }
+            else s.type(c);
+        }
+        s.run(20 * kMillisecond);
+        draw(s.m().vga.cells(), shown);
+        const uint64_t wall = uint64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now() - begin).count()), guest = s.m().clock.now() - guest_begin + lost;
+        if (guest > wall) std::this_thread::sleep_for(std::chrono::nanoseconds(guest - wall));
+        else if (wall - guest > 200 * kMillisecond) lost += wall - guest;  // this PC is too slow: do not try to catch up
+    }
+    tcsetattr(0, TCSANOW, &old);
+    std::puts("\x1B[0m\x1B[2J\x1B[H");
+}
+
+bool is_folder(const std::string& path) {
+    struct stat st{};
+    return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+int fail(const std::string& why) {
+    std::fprintf(stderr, "emu386: %s\n", why.c_str());
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::vector<std::string> args(argv + 1, argv + argc);
+    std::string error;
+    if (args.empty() || args[0] == "--help" || args[0] == "help") { std::fputs(kUsage, stdout); return 0; }
+    ImageInfo info;
+    if (args[0] == "list" && args.size() == 2) {
+        for (const ImageInfo& i : list_images(args[1]))
+            std::printf("%-32s %-24s %-10s %4u MB  %s\n", i.folder.c_str(), i.name.c_str(), i.system.c_str(), i.ram_mb, access(i.changes_path().c_str(), F_OK) == 0 ? "changed" : "clean");
+        return 0;
+    }
+    if (args[0] == "new" && args.size() >= 3) {
+        info.folder = args[1];
+        info.name = args.size() > 3 ? args[3] : args[1];
+        info.system = args.size() > 4 ? args[4] : "";
+        const long mb = std::atol(args[2].c_str());
+        if (mb < 1 || mb > 130000) return fail("the size must be 1 to 130000 MB");
+        if (mkdir(info.folder.c_str(), 0755) != 0) return fail(info.folder + ": " + std::strerror(errno));
+        return create_empty_image(info.disk_path(), uint64_t(mb) << 20, error) && save_image(info, error) ? 0 : fail(error);
+    }
+    if (args[0] == "reset" && args.size() == 2) return load_image(args[1], info, error) && reset_image(info, error) ? 0 : fail(error);
+    if (args[0] == "save" && args.size() == 3) {
+        if (!load_image(args[1], info, error)) return fail(error);
+        const auto d = Disk::open(info.disk_path(), Disk::Changes::Keep, info.changes_path(), error);
+        return d && d->save_as(args[2], error) ? 0 : fail(error);
+    }
+
+    MachineConfig config;
+    std::map<std::string, std::string> options;
+    std::string image, firmware = "firmware";
+    bool temporary = false, bios_log = false, commands = false;
+    for (size_t n = 0; n < args.size(); n++) {
+        const std::string& a = args[n];
+        if (a == "--temporary") temporary = true;
+        else if (a == "--bios-log") bios_log = true;
+        else if (a == "--commands") commands = true;
+        else if (a.rfind("--", 0) == 0) {
+            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--changes", "--firmware"};
+            bool known = false;
+            for (const char* k : kKnown) known |= a == k;
+            if (!known || n + 1 == args.size()) return fail("bad option " + a + ", see --help");
+            options[a.substr(2)] = args[++n];
+        } else if (image.empty()) image = a;
+        else return fail("more than one image: " + a);
+    }
+    if (!image.empty()) {
+        std::string disk = image, changes = options["changes"];
+        if (is_folder(image)) {
+            if (!load_image(image, info, error)) return fail(error);
+            config.boot = info.boot;
+            config.ram_mb = info.ram_mb;
+            disk = info.disk_path();
+            changes = info.changes_path();
+        }
+        if (changes.empty()) temporary = true;
+        config.hard_disk[0] = Disk::open(disk, temporary ? Disk::Changes::Temporary : Disk::Changes::Keep, changes, error, temporary_folder());
+        if (!config.hard_disk[0]) return fail(error);
+    }
+    auto medium = [&](const char* name, std::unique_ptr<Disk>& to, bool cd) {
+        if (options[name].empty()) return true;
+        to = open_medium(options[name], cd, error);
+        return to != nullptr;
+    };
+    if (!medium("hdb", config.hard_disk[1], false) || !medium("cd", config.cd, true) || !medium("fda", config.floppy[0], false) || !medium("fdb", config.floppy[1], false)) return fail(error);
+    if (!options["boot"].empty()) config.boot = options["boot"];
+    if (config.boot.find_first_not_of("cda") != std::string::npos) return fail("--boot takes the letters c, d and a");
+    if (!options["ram"].empty()) config.ram_mb = uint32_t(std::atoi(options["ram"].c_str()));
+    if (config.ram_mb < 2 || config.ram_mb > 1024) return fail("--ram must be 2 to 1024");
+    if (!options["mips"].empty()) config.mips = uint32_t(std::atoi(options["mips"].c_str()));
+    if (config.mips < 1 || config.mips > 2000) return fail("--mips must be 1 to 2000");
+    if (!options["firmware"].empty()) firmware = options["firmware"];
+    if (!read_file(firmware + "/bios.bin", config.bios) || !read_file(firmware + "/vgabios.bin", config.vga_bios)) return fail("no bios.bin and vgabios.bin in " + firmware);
+    if (bios_log) config.bios_log = [](char c) { std::fputc(c, stderr); };
+    if (!commands) {  // a person is using it, so show the real time
+        const time_t now = time(nullptr);
+        tm local{};
+        localtime_r(&now, &local);
+        config.start_time = int64_t(now) + local.tm_gmtoff;
+    }
+
+    Session s;
+    s.machine = std::make_unique<Machine>(std::move(config));
+    if (commands) {
+        std::setvbuf(stdout, nullptr, _IOLBF, 0);
+        for (std::string line; std::getline(std::cin, line);) {
+            if (!run_command(s, line)) break;
+            std::puts("ok");
+        }
+    } else {
+        terminal(s);
+        if (s.m().stopped()) std::puts("The guest switched itself off.");
+        if (s.m().missing()) { std::printf("Stopped: the guest needs something that is not built yet: %s\n", s.m().missing()); s.failed = true; }
+    }
+    return s.failed ? 1 : 0;
+}

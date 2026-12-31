@@ -403,9 +403,9 @@ template <class T> H(h_pop_mem) {
     NEXT;
 }
 template <class T, bool Stack> H(h_pop_seg) {
-    const u16 sel = peek<u16>(c, i, 0);
-    drop(c, sizeof(T));
-    c.load_seg_real(i->aux, sel);
+    const u32 sp = merge(c.r[ESP], c.r[ESP] + u32(sizeof(T)), c.sp_mask);
+    c.load_seg(i, i->aux, peek<u16>(c, i, 0));
+    c.r[ESP] = sp;
     if (Stack) {
         c.inhibit = true;
         c.event = 1;
@@ -434,12 +434,13 @@ template <class T> H(h_popa) {
     drop(c, 8 * sizeof(T));
     NEXT;
 }
-template <class T> H(h_pushf) { push<T>(c, i, T(c.get_eflags() & 0xFFFF)); NEXT; }
+template <class T> H(h_pushf) { push<T>(c, i, T(c.get_eflags() & ~(F_RF | F_VM))); NEXT; }
 constexpr u32 kPopf = F_ARITH | F_TF | F_IF | F_DF | F_IOPL | F_NT;
+template <class T> EMU_INLINE u32 popf_mask(const Cpu& c) { return sizeof(T) == 4 && c.model != Model::I386 ? kPopf | F_AC : kPopf; }
 template <class T> H(h_popf) {
     const T v = peek<T>(c, i, 0);
     drop(c, sizeof(T));
-    c.set_eflags(v, kPopf);
+    c.set_eflags(v, popf_mask<T>(c));
     END_BLOCK;
 }
 template <class T> H(h_enter) {
@@ -476,7 +477,7 @@ template <int Place, class T> H(h_mov_rm_seg) {
     NEXT;
 }
 template <int Place, bool Stack> H(h_mov_seg) {
-    c.load_seg_real(i->aux, operand<u16>(c, i, Place));
+    c.load_seg(i, i->aux, operand<u16>(c, i, Place));
     if (Stack) {
         c.inhibit = true;
         c.event = 1;
@@ -488,7 +489,7 @@ template <class T> H(h_load_far) {
     const u32 off = address(c, i);
     const T v = c.read<T>(i, i->seg, off);
     const u16 sel = c.read<u16>(i, i->seg, (off + u32(sizeof(T))) & i->amask);
-    c.load_seg_real(i->aux, sel);
+    c.load_seg(i, i->aux, sel);
     put<T>(c, i->reg, v);
     NEXT;
 }
@@ -547,12 +548,14 @@ template <int Place, class T> H(h_call_ind) {
     DISPATCH;
 }
 
-EMU_INLINE void far_jump(Cpu& c, const Insn* i, u16 sel, u32 target) {
+EMU_INLINE void far_jump(Cpu& c, const Insn* i, u16 sel, u32 target, bool returning = false) {
+    if (c.protected_mode()) return c.set_cs(c.code_target(i, sel, target, returning), sel, target);
     check_target(c, i, target);
     c.load_seg_real(CS, sel);
     c.eip = target;
 }
 template <class T> EMU_INLINE void far_call(Cpu& c, const Insn* i, u16 sel, u32 target) {
+    if (c.protected_mode()) c.code_target(i, sel, target, false);  // its faults come before those of the pushes
     const u32 sp = (c.r[ESP] - u32(sizeof(T))) & c.sp_mask, sp2 = (sp - u32(sizeof(T))) & c.sp_mask;
     c.write<T>(i, SS, sp, c.seg[CS].sel);
     c.write<T>(i, SS, sp2, T(next_eip(c, i)));
@@ -582,7 +585,7 @@ template <class T> H(h_ret_near) {
 template <class T> H(h_ret_far) {
     const T target = peek<T>(c, i, 0);
     const u16 sel = u16(peek<T>(c, i, sizeof(T)));
-    far_jump(c, i, sel, target);
+    far_jump(c, i, sel, target, true);
     drop(c, 2 * u32(sizeof(T)) + i->imm);
     DISPATCH;
 }
@@ -590,14 +593,17 @@ template <class T> H(h_iret) {
     const T target = peek<T>(c, i, 0);
     const u16 sel = u16(peek<T>(c, i, sizeof(T)));
     const T flags = peek<T>(c, i, 2 * sizeof(T));
-    far_jump(c, i, sel, target);
+    if (c.protected_mode()) {
+        if (c.eflags & F_NT) c.not_built("return from a task (IRET with NT)");
+        if (sizeof(T) == 4 && flags & F_VM) c.not_built("virtual 8086 mode");
+    }
+    far_jump(c, i, sel, target, true);
     drop(c, 3 * sizeof(T));
-    c.set_eflags(flags, sizeof(T) == 4 ? kPopf | F_RF : kPopf);
+    c.set_eflags(flags, sizeof(T) == 4 ? popf_mask<T>(c) | F_RF : kPopf);
     DISPATCH;
 }
 H(h_int) {
-    c.eip = next_eip(c, i);
-    c.interrupt(int(i->imm), c.eip);
+    c.interrupt(int(i->imm), next_eip(c, i), i);
     DISPATCH;
 }
 H(h_into) {
@@ -815,9 +821,23 @@ template <int Place> H(h_smsw) {
     NEXT;
 }
 template <int Place> H(h_lmsw) {  // can set PE but not clear it
-    c.cr0 = (c.cr0 & ~0xEu) | (operand<u16>(c, i, Place) & 0xF);
+    c.set_cr0((c.cr0 & ~0xEu) | (operand<u16>(c, i, Place) & 0xF));
     END_BLOCK;
 }
+// SLDT STR LLDT LTR. The rest of the group arrives in M4.
+template <int Place> H(h_task_reg) {
+    if (i->aux < 2) {
+        const u16 sel = i->aux ? c.tss_sel : c.ldt_sel;
+        if (Place == ops::INMEM) c.write<u16>(i, i->seg, address(c, i), sel);
+        else put<u16>(c, i->rm, sel);
+    } else {
+        const u16 sel = operand<u16>(c, i, Place);
+        if (i->aux == 2) c.load_ldt(i, sel);
+        else c.load_task(i, sel);
+    }
+    NEXT;
+}
+H(h_not_built) { c.eip += i->off; c.not_built("LAR, LSL, VERR, VERW or ARPL"); }
 H(h_mov_from_ctl) {
     const u32 v = i->imm2 == 1 ? c.dr[i->aux] : i->imm2 == 2 ? c.tr[i->aux] : i->aux == 0 ? c.cr0 : i->aux == 2 ? c.cr2 : c.cr3;
     put<u32>(c, i->rm, v);
@@ -827,11 +847,33 @@ H(h_mov_to_ctl) {
     const u32 v = get<u32>(c, i->rm);
     if (i->imm2 == 1) c.dr[i->aux] = v;
     else if (i->imm2 == 2) c.tr[i->aux] = v;
-    else if (i->aux == 0) c.cr0 = v | CR0_ET;
+    else if (i->aux == 0) c.set_cr0(v);
     else if (i->aux == 2) c.cr2 = v;
     else c.cr3 = v;
     END_BLOCK;
 }
+
+// --- added by the 486
+
+template <int Place, class T> H(h_cmpxchg) {
+    const T b = get<T>(c, i->reg);
+    T old;
+    modify_operand<T>(c, i, Place, [&](T a) ALWAYS {
+        old = a;
+        alu_op<CMP, T>(c, acc<T>(c), a);
+        return c.f.zf() ? b : a;
+    });
+    if (!c.f.zf()) set_acc<T>(c, old);
+    NEXT;
+}
+template <int Place, class T> H(h_xadd) {
+    const T b = get<T>(c, i->reg);
+    T old;
+    modify_operand<T>(c, i, Place, [&](T a) ALWAYS { old = a; return alu_op<ADD, T>(c, a, b); });
+    if (Place == ops::INMEM || i->reg != i->rm) put<T>(c, i->reg, old);
+    NEXT;
+}
+H(h_bswap) { put<u32>(c, i->rm, __builtin_bswap32(get<u32>(c, i->rm))); NEXT; }
 
 H(h_fault) { c.fault(i, int(i->imm)); }
 H(h_resync) {
@@ -910,5 +952,7 @@ const Handler nop = h_nop, hlt = h_hlt, wait = h_wait, esc[2] = {h_esc<INREG>, h
 const Handler store_table[2][2] = {T2(h_store_table, false), T2(h_store_table, true)}, load_table[2][2] = {T2(h_load_table, false), T2(h_load_table, true)};
 const Handler smsw[2] = {h_smsw<INREG>, h_smsw<INMEM>}, lmsw[2] = {h_lmsw<INREG>, h_lmsw<INMEM>};
 const Handler mov_from_ctl = h_mov_from_ctl, mov_to_ctl = h_mov_to_ctl;
+const Handler task_reg[2] = {h_task_reg<INREG>, h_task_reg<INMEM>}, not_built = h_not_built;
+const Handler cmpxchg[2][3] = {T3(h_cmpxchg, INREG), T3(h_cmpxchg, INMEM)}, xadd[2][3] = {T3(h_xadd, INREG), T3(h_xadd, INMEM)}, bswap = h_bswap;
 }  // namespace ops
 }  // namespace emu

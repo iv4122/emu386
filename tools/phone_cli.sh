@@ -1,0 +1,35 @@
+#!/bin/bash
+# Runs the command-line program on the connected phone, for speed and boot checks without the app. For Git Bash on Windows.
+#   tools/phone_cli.sh build                  builds it and copies it and the firmware to the phone
+#   tools/phone_cli.sh push FILE...           copies files next to it
+#   tools/phone_cli.sh run ARGUMENTS...       runs it there. The commands come from the standard input
+#   tools/phone_cli.sh clean                  removes everything from the phone
+set -e
+export MSYS_NO_PATHCONV=1
+sdk=$(cygpath -m "${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}")
+adb=$sdk/platform-tools/adb.exe
+src=$(dirname "$(dirname "$(cygpath -m "$(realpath "$0")")")")
+dir=/data/local/tmp/emu386
+verb=$1
+shift || true
+case $verb in
+build)
+    tools=$(ls -d "$sdk"/cmake/* | tail -1)/bin
+    ndk=$(ls -d "$sdk"/ndk/* | tail -1)
+    out=$src/build/phone-cli
+    "$tools/cmake.exe" -S "$src" -B "$out" -G Ninja -DCMAKE_MAKE_PROGRAM="$tools/ninja.exe" -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+        -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release > /dev/null
+    "$tools/cmake.exe" --build "$out" --target emu386-cli
+    "$adb" shell mkdir -p $dir/firmware $dir/tmp
+    "$adb" push "$out/emu386-cli" $dir/ > /dev/null
+    "$adb" push "$src/firmware/bios.bin" "$src/firmware/vgabios.bin" $dir/firmware/ > /dev/null
+    "$adb" shell chmod 755 $dir/emu386-cli ;;
+push)
+    for f in "$@"; do "$adb" push "$(cygpath -m "$f")" $dir/ | tail -1; done ;;
+run)
+    "$adb" shell -T "cd $dir && TMPDIR=$dir/tmp taskset c0 ./emu386-cli $*" ;;   # c0 = the two fast cores
+clean)
+    "$adb" shell rm -rf $dir ;;
+*)
+    sed -n 2,7p "$0"; exit 1 ;;
+esac

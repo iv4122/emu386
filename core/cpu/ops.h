@@ -44,5 +44,8 @@ extern const Handler nop, hlt, wait, esc[2], clts;
 extern const Handler store_table[2][2], load_table[2][2];  // [IDT?][size - 1]
 extern const Handler smsw[2], lmsw[2];      // [place]
 extern const Handler mov_from_ctl, mov_to_ctl;             // imm2: 0 = CR, 1 = DR, 2 = TR; number in aux
+extern const Handler task_reg[2];           // SLDT STR LLDT LTR [place], number in aux
+extern const Handler not_built;             // stops the machine
+extern const Handler cmpxchg[2][3], xadd[2][3], bswap;     // [place][size]
 
 }  // namespace emu::ops

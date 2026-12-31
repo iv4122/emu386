@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 and M1 passed 2026-12-31. M2 is next. Version 7, 2026-12-31.
+**Status:** M0, M1 and M2 passed 2026-12-31. M3 is next. Version 8, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -44,6 +44,7 @@ These are cheap to design in now and expensive to add later.
 | M3 display | The screen is composed on the GPU from a command queue, so a 3D card can later draw into the same picture |
 | M3 save states | Versioned, with one section per device, because the hardware keeps growing. Each one is tied to its exact disk state |
 | M1, M3, M4 | Leave room for 64-bit registers and addresses in the decoder, save states and TLB, in case Stage E is done |
+| M4 CPUID, clock counter | Report a complete, consistent processor (name, family, caches, clock speed), because CPU-Z has to work in every Windows image |
 | M4 paging | Include write protection in kernel mode (WP), 4 MB pages (PSE) and global pages (PGE), hidden until M11 |
 | M7 JIT | Reserve host SIMD registers and design the three floating-point modes of section 5 from the start |
 
@@ -73,7 +74,8 @@ These are cheap to design in now and expensive to add later.
 
 | Image | Made in | Contents |
 |---|---|---|
-| `freedos` | M2 | FreeDOS. Free software, so it can ship inside the app |
+| `freedos` | M2 | FreeDOS 1.4. Free software, so it can ship inside the app |
+| `freedos-checkit` | when you supply CheckIt | The `freedos` image plus the CheckIt diagnostic program, started with `checkit`. For your own use |
 | `win98-test` | M5 | First working install, for development only. Replaced in M9 |
 | `win98-clean`, `win98-ready` | M9 | Windows 98 SE on the finished `win98` profile |
 | `win2000-clean`, `win2000-ready` | M12 | Windows 2000 Advanced Server SP4 (the CD provided) |
@@ -82,10 +84,37 @@ These are cheap to design in now and expensive to add later.
 | `win98-voodoo` | M14 | `win98-ready` plus Voodoo 2 card and drivers |
 | `win98-3d`, `winxp-3d` | M15 | The ready images plus VMware SVGA 3D and drivers |
 
-- **clean** = straight after setup. **ready** = drivers installed, 800x600 in 16-bit color, sound, USB pointer.
+- **Every Windows image has CPU-Z installed and working, with a shortcut on the desktop.** This includes the clean, test and 3D images. Details below.
+- **clean** = straight after setup, plus CPU-Z. **ready** = drivers installed, 800x600 in 16-bit color, sound, USB pointer.
 - Installs are done on the PC build, which is faster, and the same image then runs on the phone.
-- **An image is finished when** it was shut down cleanly, passes the Windows disk check, and boots 10 times in a row on both the PC and the phone.
+- **An image is finished when** it was shut down cleanly, passes the Windows disk check, boots 10 times in a row on both the PC and the phone, and passes the CPU-Z check.
 - **The Windows images are for your own use.** They are made from your CDs and contain your product keys, so they are never committed to git, bundled in the app or published. Setup uses a neutral user name.
+
+### CheckIt in the DOS image
+
+CheckIt by TouchStone was sold commercially, and I found no sign that it became free. So it follows the same rule as Windows: **you supply it** (the disk files or a floppy image, in `files/checkit/`), and it goes only into your own `freedos-checkit` image. The `freedos` image that ships with the app stays without it.
+
+**The CheckIt check:** it starts, shows the right processor, memory and drives, and its tests of memory, interrupt and DMA controllers, timers, clock, disks, video, keyboard and mouse find no error. This is also a good outside test of our PC hardware.
+
+### CPU-Z in the Windows images
+
+| Images | CPU-Z version |
+|---|---|
+| All Windows 98 images | Vintage Edition 1.04, made for Windows 95/98 |
+| Windows 2000 | The newest version that runs there. Support is not confirmed anywhere, so several versions are tried in M12 |
+| Windows XP | The newest 2.x, 32-bit. Versions 3.x need Windows 7 |
+| Windows XP x64 | The newest 2.x that runs there, 64-bit if possible |
+
+**The CPU-Z check**, on the PC and on the phone:
+1. A double-click on the desktop shortcut opens CPU-Z without an error message.
+2. The CPU, Caches, Mainboard and Memory tabs open. They show the processor, chipset, BIOS and memory size of the emulated PC.
+3. The clock speed it shows is steady, and CPU-Z closes normally.
+
+A screenshot of the CPU tab is kept for every image. The memory module tab (SPD) may stay empty: it needs an extra chip on the board, which is added only if CPU-Z fails without it.
+
+### Screenshots
+
+Every milestone adds useful or interesting pictures to `docs/screenshots`, from the phone wherever possible, for documentation, examples and demos. They never show notifications, product keys or personal data.
 
 Not in scope: Windows Vista and later, other 64-bit systems, several guest CPUs, Play Store release.
 
@@ -176,17 +205,17 @@ Each one ends with a pass/fail check. The next does not start until it passes, u
 | M1 | 386 interpreter, real mode | All non-revoked 80386 single-step tests pass, exceptions listed by name | 5k | 22 min |
 | M2 | PC hardware, disk images, DOS boots (on PC) | SeaBIOS starts FreeDOS from floppy, disk and CD; the boot image is chosen on the command line; the original image stays unchanged. **Result: `freedos` image** | 5.5k | 24 min |
 | M3 | Android app shell and image list | The same FreeDOS image runs on the phone with touch keyboard and save state; with three images in the list, the chosen one boots each time; import, reset and export work | 3k | 13 min |
-| M4 | Protected mode, paging, V86, x87, Pentium | test386.asm passes; x87 matches the PC's real CPU; an i386 Linux boots to a shell | 5k | 22 min |
-| M5 | **Windows 98 on the PC build** | Full install from ISO, then 10 clean reboots in a row. **Result: `win98-test` image** | 1.5k | 7 min |
+| M4 | Rest of protected mode (privilege levels, tasks), paging, V86, x87, Pentium | test386.asm passes; x87 matches the PC's real CPU; an i386 Linux boots to a shell | 5k | 22 min |
+| M5 | **Windows 98 on the PC build** | Full install from ISO, then 10 clean reboots in a row; CPU-Z check. **Result: `win98-test` image** | 1.5k | 7 min |
 | M6 | Windows 98 on the phone | The image made on the PC boots; a fresh install on the phone also completes; session survives the app being killed | 1k | 4 min |
 | M7 | ARM64 JIT | Matches the interpreter in lockstep over a full Windows 98 boot; at least 4x faster | 7k | 30 min |
 | M8 | Comfort | 800x600 in 16-bit color, SB16 sound, network | 3.5k | 15 min |
 | | **Stage B: USB** | | | |
-| M9 | Virtual USB | Linux, then Windows 98, detect the tablet, keyboard and stick; touch is exact. **Result: final `win98` images** | 2.5k | 11 min |
+| M9 | Virtual USB | Linux, then Windows 98, detect the tablet, keyboard and stick; touch is exact; CPU-Z check. **Result: final `win98` images** | 2.5k | 11 min |
 | M10 | Real USB devices *(optional)* | A mouse or gamepad plugged into the phone works in the guest, without root | 1.5k | 7 min |
 | | **Stage C: Windows 2000 and XP** | | | |
 | M11 | Pentium III class CPU, ACPI, JIT round 2 | SSE/MMX match the PC's real CPU; Linux boots with ACPI; 400 million instructions/s sustained for 10 minutes | 5k | 22 min |
-| M12 | AC'97 sound, then **Windows 2000** | Installs with the ACPI HAL on the PC, then the phone; 10 clean reboots; clean power-off. **Result: `win2000` images** | 2k | 9 min |
+| M12 | AC'97 sound, then **Windows 2000** | Installs with the ACPI HAL on the PC, then the phone; 10 clean reboots; clean power-off; CPU-Z check. **Result: `win2000` images** | 2k | 9 min |
 | M13 | **Windows XP** | Same checks as M12; boot time on the phone recorded; switching between the 98, 2000 and XP images works. **Result: `winxp` images** | 0.5k | 2 min |
 | | **Stage D: 3D** | | | |
 | M14 | **Voodoo 2** | 3dfx driver test programs and two real games run in Windows 98; GPU output matches the software rasterizer. **Result: `win98-voodoo` image** | 5k | 22 min |
@@ -232,12 +261,30 @@ Passed on 2026-12-31. The core is in `core/cpu` (about 1,950 lines, less than th
 | Random programs, run in decoded blocks and again one instruction at a time | 1,500 programs, 6.8 million instructions, same result. They include code that overwrites itself, faults, tracing and interrupts |
 | Direct tests | Self-modifying code, code across a page border, STI/HLT, MOV SS, interrupted REP, tracing, double fault, shutdown, system instructions |
 | Speed on the PC, same program as in M0 | 430 million instructions/s; the M0 model reaches 365 in the same run |
-| Speed on the phone | Not measured yet |
+| Speed on the phone | Measured in M2: 111 million instructions/s |
 
 - The tests skip the flags that Intel calls undefined, using the masks that come with the suite. The core does not copy those flags from the real chip.
 - The suite has no tests for LGDT, LIDT, SGDT, SIDT, SMSW, LMSW and MOV to/from CR, DR and TR. Our own direct tests cover these.
 - The core needs clang, because each instruction ends in a guaranteed tail call. The Android NDK uses clang anyway.
 - The benchmark is one small loop. Windows will run slower, so the estimate of 50-100 for M6 stays.
+
+### M2 results
+Passed on 2026-12-31. About 4,000 lines instead of the 5.5k estimated.
+
+| Check | Result |
+|---|---|
+| FreeDOS starts from | 720 KB, 1.2 MB and 1.44 MB floppies, hard disk, CD with and without floppy emulation |
+| Boot choice | With floppy, disk and CD present, the order given on the command line decides |
+| Installation | The FreeDOS installer partitions, formats and installs from CD onto an empty disk. Linux' `fsck` finds no error |
+| `freedos` image | 10 boots in a row with clean switch-off, **on the PC and on the phone** |
+| Original image | Same SHA-256 before and after. Changes survive when the program is killed: 25 kills, 11,000 finished writes, none lost |
+| Protected mode at one privilege level | 52 lines of results, equal to Bochs |
+| VGA | Text and seven graphics modes, checked by picture |
+| Speed starting FreeDOS | PC 237, phone 111 million instructions/s |
+
+- **Moved from M4 to M2:** protected mode without privilege changes, and the 486 instructions, because SeaBIOS needs both.
+- **Until M4** the `freedos` image starts without a JEMM memory manager, which needs paging. The menu entries for it stop the emulator with a message.
+- **Open, for M3 or M6:** if the whole phone loses power during a write, the newest changes can be damaged. Killing only the app is safe.
 
 ## 7. Speed targets
 
@@ -283,6 +330,7 @@ This is a budget phone. A faster phone would mostly help XP and M15.
 | When | What |
 |---|---|
 | M0 | USB debugging enabled on the phone and a cable (adb sees no device now) |
+| any time | CheckIt for DOS, in `files/checkit/` |
 | M5 | Windows 98 SE CD image and product key - **received** |
 | M10 | A USB OTG adapter and a USB mouse or gamepad. The phone's port is then busy, so we switch to wireless debugging |
 | M12 | Windows 2000 CD image and product key - **received** (Advanced Server). Optional: a Professional CD image, which is lighter |
@@ -292,6 +340,8 @@ This is a budget phone. A faster phone would mostly help XP and M15.
 | M15 | VMware Tools for XP |
 
 I won't download Windows, product keys or activation workarounds.
+
+CPU-Z is free, and I download it from its maker, cpuid.com, in M5 (Windows 98), M12, M13 and M16. It goes into the guest on a small CD image.
 
 **Received CD images** (in `files/`, checked 2026-12-31: complete, bootable, and SHA-1 matches publicly listed originals)
 
@@ -316,6 +366,7 @@ I won't download Windows, product keys or activation workarounds.
 | **Windows 98:** has no built-in driver for USB sticks | Files go in through a CD image, or a driver you supply |
 | **Real USB:** the phone runs most sticks at USB 2.0 speed, which a USB 1.1 controller can't represent | M10 targets mice, gamepads and serial adapters. Sticks use the virtual one, or EHCI later |
 | **Real USB:** webcams and audio need isochronous transfers, unproven without root | Not promised in M10 |
+| **CPU-Z:** it loads its own driver, which reads processor registers, PCI cards and BIOS tables directly | Unknown processor registers give the normal processor error, not a stop of the emulator. The answers follow a real Pentium or Pentium III |
 | **2000/XP:** frequent address-space switches make the TLB expensive | Global pages stay cached across CR3 writes in the `nt` profile |
 | **XP:** activation reacts to hardware changes, and the servers are reported to be shut down (community sources, no official statement found) | Profiles are frozen before install. Snapshot after setup. Check your license type before M13 |
 | **XP x64:** needs 64-bit drivers for every device, and does not run 16-bit programs | Only devices with a built-in or available x64 driver. No Voodoo 2 there |
@@ -346,6 +397,8 @@ I won't download Windows, product keys or activation workarounds.
 - Windows 2000 and XP requirements: https://kb.iu.edu/d/ahsa and https://kb.iu.edu/d/akma
 - HAL can't change from non-ACPI to ACPI (copy of Microsoft KB 309283): https://blog.csdn.net/afterain/article/details/2481691
 - Windows 2000 installer disk bug: https://github.com/qemu/qemu/blob/master/qemu-options.hx (`-win2k-hack`)
+- CPU-Z for Windows 95/98: https://www.cpuid.com/news/66-cpu-z-vintage-edition.html and https://www.cpuid.com/softwares/cpu-z.html. Versions for XP: https://www.vogons.org/viewtopic.php?p=1426313. Version 3.x needs Windows 7: https://www.techspot.com/downloads/27-cpu-z.html (seen in search results, checked again at download)
+- CheckIt was a paid product: https://winworldpc.com/product/checkit/30 and https://dosdays.co.uk/topics/Software/touchstone.php
 - XP activation status: https://learn.microsoft.com/en-us/answers/a/12581571
 - CD image fingerprints: https://www.jdhodges.com/blog/sha1-crc-md5-windows-isos/ (2000), https://www.neowin.net/news/xp-sp3-integrated-images-on-msdn--technet/ (XP), https://forum.winworldpc.com/discussion/comment/169047 (98)
 - Windows 2000 Server memory: https://atmarkit.itmedia.co.jp/fwin2k/insiderseye/20000126win2kadvsv/20000126win2kadvsv.html

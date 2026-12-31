@@ -1,17 +1,29 @@
 # x86 PC emulator for Android
 
 Goal: run Windows 98, then 2000/XP, on an Android phone with an emulator written from scratch.
-See [PLAN.md](PLAN.md) and [PHONE_REQUIREMENTS.md](PHONE_REQUIREMENTS.md).
+See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHONE_REQUIREMENTS.md) and the [screenshots](docs/screenshots/README.md).
+
+**Now:** starts FreeDOS from floppy, hard disk and CD, on the PC and on the phone (command line only, the app follows in M3).
 
 ## Build and test
 
 **Core, on the PC** (x86-64 and ARM64 together, in Ubuntu 24.04 under WSL):
 ```
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_sst386.sh   # once, 600 MB of CPU tests
-wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh         # about half a minute
+wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_freedos.sh  # once, 590 MB of FreeDOS media
+wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_freedos_image.sh   # once, after the first build: images/freedos
+wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh         # one to two minutes
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh full    # every CPU test on every build
 ```
-It needs clang, lld, cmake, ninja, nasm, qemu-user and the ARM64 cross libraries.
+It needs clang, lld, cmake, ninja, nasm, qemu-user, mtools, dosfstools and the ARM64 cross libraries.
+
+**Start a system on the PC** (Ctrl+] quits; `--help` shows all options):
+```
+wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && ~/build/emu386/x64/emu386 images/freedos'
+```
+Everything the guest changes is kept in `images/freedos/changes.emu`. `emu386 reset images/freedos` makes the system clean again.
+
+**Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `push`, `run`, `clean`.
 
 **Phone app** (Git Bash; JDK 17 is not on the PATH, so it is named here):
 ```

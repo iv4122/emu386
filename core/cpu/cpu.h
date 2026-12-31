@@ -31,21 +31,42 @@ enum Seg : uint8_t { ES, CS, SS, DS, FS, GS, SEG_COUNT };
 
 enum : uint32_t {
     F_CF = 1u << 0, F_PF = 1u << 2, F_AF = 1u << 4, F_ZF = 1u << 6, F_SF = 1u << 7, F_TF = 1u << 8, F_IF = 1u << 9,
-    F_DF = 1u << 10, F_OF = 1u << 11, F_IOPL = 3u << 12, F_NT = 1u << 14, F_RF = 1u << 16, F_VM = 1u << 17,
+    F_DF = 1u << 10, F_OF = 1u << 11, F_IOPL = 3u << 12, F_NT = 1u << 14, F_RF = 1u << 16, F_VM = 1u << 17, F_AC = 1u << 18,
     F_ARITH = F_CF | F_PF | F_AF | F_ZF | F_SF | F_OF,
 };
-enum : uint32_t { CR0_PE = 1, CR0_MP = 2, CR0_EM = 4, CR0_TS = 8, CR0_ET = 16 };
-enum Vector : uint8_t { EX_DE = 0, EX_DB = 1, EX_BP = 3, EX_OF = 4, EX_BR = 5, EX_UD = 6, EX_NM = 7, EX_DF = 8, EX_SS = 12, EX_GP = 13 };
+enum : uint32_t { CR0_PE = 1, CR0_MP = 2, CR0_EM = 4, CR0_TS = 8, CR0_ET = 16, CR0_NE = 32, CR0_WP = 1u << 16, CR0_AM = 1u << 18, CR0_NW = 1u << 29, CR0_CD = 1u << 30, CR0_PG = 1u << 31 };
+enum Vector : uint8_t {
+    EX_DE = 0, EX_DB = 1, EX_BP = 3, EX_OF = 4, EX_BR = 5, EX_UD = 6, EX_NM = 7, EX_DF = 8, EX_TS = 10, EX_NP = 11, EX_SS = 12, EX_GP = 13, EX_PF = 14,
+};
 
-enum class Model : uint8_t { I386, Pentium };  // Pentium is filled in by M4
+enum class Model : uint8_t { I386, I486, Pentium };  // Pentium is filled in by M4
 
 struct Segment {
+    // Bits of `access`, taken from a segment descriptor
+    enum : uint16_t { ACCESSED = 1, WRITABLE = 2, READABLE = 2, DOWN = 4, CONFORMING = 4, CODE = 8, NORMAL = 0x10, PRESENT = 0x80, BIG = 0x4000, PAGES = 0x8000 };
     uint32_t base = 0;
+    uint32_t limit = 0xFFFF;
     uint16_t sel = 0;
+    uint16_t access = PRESENT | NORMAL | WRITABLE | ACCESSED;
     // Highest offset that may be read/written, -1 if none. 64-bit, so the check cannot overflow.
+    // Also -1 for segments that grow down: those are left to the slow path.
     int64_t rlimit = 0xFFFF, wlimit = 0xFFFF;
+    void update();
 };
 struct TableReg { uint32_t base = 0; uint32_t limit = 0; };
+struct Descriptor {
+    uint32_t lo = 0, hi = 0;
+    uint32_t at = 0;  // linear address
+    uint32_t base() const { return lo >> 16 | (hi & 0xFF) << 16 | (hi & 0xFF000000); }
+    uint32_t limit() const { const uint32_t l = (lo & 0xFFFF) | (hi & 0xF0000); return hi & 1u << 23 ? l << 12 | 0xFFF : l; }
+    uint16_t access() const { return uint16_t(hi >> 8 & 0xF0FF); }
+    int dpl() const { return hi >> 13 & 3; }
+    int system_type() const { return hi >> 8 & 0xF; }
+    bool normal() const { return hi >> 8 & Segment::NORMAL; }  // code or data, not a system descriptor
+    bool code() const { return (hi >> 8 & (Segment::NORMAL | Segment::CODE)) == (Segment::NORMAL | Segment::CODE); }
+    bool conforming() const { return hi >> 8 & Segment::CONFORMING; }
+    bool present() const { return hi >> 8 & Segment::PRESENT; }
+};
 
 // Arithmetic flags, kept as the ingredients of the last result and worked out only when something reads them.
 struct Flags {
@@ -90,7 +111,9 @@ static_assert(sizeof(Insn) == 32 || sizeof(void*) != 8);
 struct Block {
     uint32_t phys;
     uint16_t count, bytes;
-    Block* next_in_page;
+    Block* next_in_page;   // list of the blocks of a page, so that a write can find them
+    Block** link_to_this;  // where the list points to this block
+    void unlink() { *link_to_this = next_in_page; if (next_in_page) next_in_page->link_to_this = link_to_this; }
     Insn insns[1];
 };
 
@@ -119,15 +142,21 @@ struct Cpu {
     uint32_t dr[8] = {0, 0, 0, 0, 0, 0, 0xFFFF0FF0, 0};
     uint32_t tr[8] = {};
     TableReg gdtr, idtr{0, 0x3FF};
+    TableReg ldtr, tss;                  // base and limit of the current ones
+    uint16_t ldt_sel = 0, tss_sel = 0;
+    uint32_t a20_mask = ~0u;             // clears address bit 20 while the A20 gate is shut
     Model model = Model::I386;
+    uint8_t cpl = 0;                     // current privilege level
+    bool big = false;                    // the code segment is 32-bit
     bool halted = false, shutdown = false;
+    const char* missing = nullptr;       // set together with shutdown: the guest used something not built yet
     bool inhibit = false;    // no interrupt before the next instruction (after STI, MOV SS)
     bool irq_line = false;   // an interrupt controller wants attention; irq_ack() returns the vector
     void set_irq(bool on) { irq_line = on; if (on) event = 1; }
 
     int last_vector = -1;    // for tests: the last exception or interrupt delivered
 
-    explicit Cpu(Bus& bus);
+    explicit Cpu(Bus& bus, Model m = Model::I386);
     Cpu(const Cpu&) = delete;
     virtual ~Cpu() = default;
     virtual int irq_ack() { return -1; }
@@ -136,12 +165,26 @@ struct Cpu {
     void reset();
     uint64_t run(int64_t instructions);  // returns the number executed; stops early on HLT
     uint64_t step();                     // the same for exactly one instruction (or one fault)
+    void stop() { stop_ = true; event = 1; }  // makes run() return early; for devices, during a memory or port access
+    // Memory written by a device: keeps decoded code up to date. Parts that are not RAM are skipped.
+    void dma_write(uint32_t phys, const void* data, size_t size);
+    void set_a20(bool open);
     void flush_code();                   // forget all decoded code
     void flush_tlb();
 
     uint32_t get_eflags() const { return eflags | f.get(); }
     void set_eflags(uint32_t value, uint32_t mask);
+    bool protected_mode() const { return cr0 & CR0_PE; }
+    void set_cr0(uint32_t value);
     void load_seg_real(int s, uint16_t sel);
+    // --- protected mode (protect.cpp)
+    void load_seg_protected(const Insn* i, int s, uint16_t sel);
+    void load_seg(const Insn* i, int s, uint16_t sel) { if (EMU_LIKELY(!protected_mode())) load_seg_real(s, sel); else load_seg_protected(i, s, sel); }
+    Descriptor code_target(const Insn* i, uint16_t sel, uint32_t target, bool returning);  // checks a far jump, faults if not allowed
+    void set_cs(const Descriptor& d, uint16_t sel, uint32_t target);
+    bool find_descriptor(uint16_t sel, Descriptor& d);
+    void load_ldt(const Insn* i, uint16_t sel);
+    void load_task(const Insn* i, uint16_t sel);
 
     // --- memory. `i` is the running instruction; it is needed to report faults
     template <class T> EMU_INLINE T read(const Insn* i, int s, uint32_t off) {
@@ -173,8 +216,10 @@ struct Cpu {
     }
     void check_write(const Insn* i, int s, uint32_t off, uint32_t size);  // faults if a write there would fault
 
-    [[noreturn]] void fault(const Insn* i, int vector);
-    void interrupt(int vector, uint32_t return_eip);
+    [[noreturn]] void fault(const Insn* i, int vector, uint32_t error = 0);
+    [[noreturn]] void not_built(const char* what);  // stops the machine and says why
+    // `i` is set for INT instructions only: a fault then belongs to that instruction. `error` is pushed if not negative.
+    void interrupt(int vector, uint32_t return_eip, const Insn* i = nullptr, int64_t error = -1);
 
     // --- finding code
     static constexpr uint32_t kTableSize = 8192;
@@ -196,7 +241,8 @@ struct Cpu {
 
     // For decode.cpp and tests
     bool fetch(uint32_t at_eip, uint8_t& out);
-    void update_tag() { code_tag = generation << 2 | uint32_t(single) << 1; }
+    // Decoded code depends on these, so they are part of its identity.
+    void update_tag() { code_tag = generation << 3 | uint32_t(protected_mode()) << 2 | uint32_t(single) << 1 | uint32_t(big); }
     bool log_writes = false;           // tests: send every write through the slow path and record it
     std::vector<uint32_t> write_log;
 
@@ -207,20 +253,32 @@ private:
     std::jmp_buf jump_;
     const Insn* fault_insn_ = nullptr;
     int fault_vector_ = 0;
-    bool delivering_ = false;
+    uint32_t fault_error_ = 0;
+    bool delivering_ = false;                // inside interrupt(), but not for an INT instruction
+    int delivering_exception_ = -1;          // which exception, -1 if it is a device interrupt
+    bool stop_ = false;
     bool single = false, stepping_ = false;  // blocks of one instruction: now / for the whole step() call
     bool interrupted_ = false;               // an interrupt was delivered since this was last cleared
     uint32_t generation = 0;
 
-    struct Page { uint64_t code = 0; Block* blocks = nullptr; };  // one bit per 64 bytes that hold decoded code
+    // A page with decoded code has a map with one bit per byte: may this byte belong to a block?
+    struct CodeMap { uint64_t bits[64]; };
+    struct Page { Block* blocks = nullptr; CodeMap* map = nullptr; bool listed = false; };
     std::vector<Page> pages_;
-    std::vector<uint32_t> code_pages_;
+    std::vector<uint32_t> code_pages_;                 // pages that have had a map since the last flush
+    std::vector<std::unique_ptr<CodeMap>> maps_;       // all maps
+    std::vector<CodeMap*> free_maps_;                  // unused ones, all zero
+    static uint64_t map_bits(uint32_t from, uint32_t to) { return ~0ull << (from & 63) & ~0ull >> (63 - (to & 63)); }  // in one word
+    void release_map(Page& pg);
     std::vector<uint8_t> arena_;
     size_t arena_used_ = 0;
 
     EMU_NOINLINE uint32_t read_slow(const Insn* i, int s, uint32_t off, uint32_t size);
     EMU_NOINLINE void write_slow(const Insn* i, int s, uint32_t off, uint32_t v, uint32_t size);
-    uint32_t translate(uint32_t la) const { return la; }  // paging arrives in M4
+    bool allowed(int s, uint32_t off, uint32_t size, bool write) const;
+    uint32_t translate(uint32_t la) const { return la & a20_mask; }  // paging arrives in M4
+    uint32_t read_linear(uint32_t la, uint32_t size);
+    void interrupt_protected(int vector, uint32_t return_eip, const Insn* i, int64_t error);
     void phys_write(const Insn* i, uint32_t phys, uint32_t v, uint32_t size);
     uint32_t phys_read(uint32_t phys, uint32_t size);
     void invalidate(const Insn* i, uint32_t phys, uint32_t size);

@@ -1,0 +1,126 @@
+# Progress log
+
+One entry per iteration: a round of work that ends with a checked result. Newest at the bottom.
+The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
+
+| Iteration | Milestone | Status |
+|---|---|---|
+| 1 | M0: build skeleton, speed and JIT memory tests | done |
+| 2 | M0: measurements on the phone, heat test | done, **M0 passed** |
+| 3 | M1: 386 processor, real mode | done, **M1 passed** |
+| 4 | M2: BIOS, FreeDOS media, 32-bit protected mode basics | done |
+| 5 | M2: PC hardware, disk images, FreeDOS on PC and phone | done, **M2 passed** |
+
+---
+
+## Iteration 1 - M0: skeleton and test programs (2026-12-31)
+
+**Done**
+- Git repository with `files/` (CD images, keys) and all disk images ignored from the first commit.
+- Build for PC, ARM64 and Android; test app `org.emu386.app`.
+- Test programs: interpreter speed, upper limit for a JIT, four ways to get JIT memory, phone hardware report.
+
+**Findings**
+- Keeping instructions decoded nearly doubles the interpreter's speed (162 to 310 million/s on the PC).
+
+**Result:** tests pass on x86-64 and ARM64. Commit `09a8d2a`.
+
+## Iteration 2 - M0: measurements on the phone (2026-12-31)
+
+**Done**
+- Ran the test app on the moto g power 2026, including 10 minutes at full load.
+
+**Findings**
+- All JIT memory methods work in a real app. The JIT will use `memfd` with two views.
+- No slowdown after 10 minutes, battery at 27 °C.
+
+**Results**
+
+| Check | Phone | Needed |
+|---|---|---|
+| Interpreter with decoded cache | 177 million instructions/s | 100 |
+| Upper limit for a JIT | 3340 million instructions/s | - |
+| JIT memory in an app | works | yes |
+
+**M0 passed.** Commit `1c5a165`.
+
+## Iteration 3 - M1: 386 processor, real mode (2026-12-31)
+
+**Done**
+- Processor core in `core/cpu`: decoder, instruction handlers, memory access, interrupts, self-modifying code.
+- Test runner for tests recorded on a real 386EX, our own direct tests, and random programs run two ways.
+
+**Findings**
+- First full run: 2,655 of 1,758,699 tests failed. They showed about ten undocumented habits of the real chip
+  (for example, POPA keeps registers it has already loaded when it faults). All are now copied.
+- The recorded tests check one instruction at a time. The random programs found a bug they cannot see: a taken `INTO`
+  made the instruction count wrong, which would have made the emulated clock drift.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Tests from the real chip | 1,758,699 of 1,758,699 pass on x86-64, ARM64 and the build with memory checks |
+| Random programs | 1,500 programs, 6.8 million instructions, same result both ways |
+| Speed on the PC | 430 million instructions/s |
+| Speed on the phone | not measured yet |
+
+**M1 passed.** Commit `59c75b4`.
+
+## Iteration 4 - M2: BIOS, FreeDOS media, 32-bit protected mode basics (2026-12-31)
+
+**Done**
+- SeaBIOS and its VGA BIOS built from unmodified sources; FreeDOS 1.4 media downloaded and checked.
+- Protected mode without privilege changes, and the 486 instructions.
+
+**Findings**
+- SeaBIOS switches to 32-bit protected mode right after power-on, but the plan had protected mode only in M4. The
+  segment part therefore moved into M2. Paging, V86, tasks and privilege levels stay in M4.
+- SeaBIOS uses `WBINVD`, a 486 instruction. The emulated processor is a 486 until M4 makes it a Pentium.
+- FreeDOS memory managers of the EMM386 kind (JEMM) need V86 and paging, so until M4 the FreeDOS image starts without one.
+- Windows' own `curl` rejects the certificate of the FreeDOS mirror because its certificate list is old. The certificate
+  is valid in Ubuntu, so the download runs there and is compared with the published SHA-256 sums.
+
+**Result:** all 1,758,699 processor tests still pass.
+
+## Iteration 5 - M2: PC hardware, disk images, FreeDOS on PC and phone (2026-12-31)
+
+**Done**
+- The machine: chipset, interrupts, timers, DMA, clock, keyboard and mouse, floppy, IDE disk and CD, VGA.
+- Disk images whose original is never written. Changes go to a second file and can be thrown away.
+- Program `emu386` for the PC: terminal view, and a command mode for automatic runs. It also runs on the phone.
+- `tools/make_freedos_image.sh` makes the `freedos` image without help: it runs the FreeDOS installer in the emulator.
+- New automatic tests: protected mode, 486 instructions, disk images, all ways to boot, graphics modes.
+- First pictures in `docs/screenshots`. New in the plan, as you asked: CPU-Z in every Windows image, CheckIt in the DOS
+  image, screenshots at every milestone.
+
+**Findings**
+- FreeDOS started on the second try. The first stopped because SeaBIOS measures the size of the IDE controller's address
+  with all 32 bits, and our register only had 16.
+- DOS programs often write right next to code or into it. Searching all decoded code of the page on each write made the
+  FreeDOS installer 5 times slower (16.1 s instead of 3.2 s). Each block of code can now be removed directly, and blocks
+  that fell out of the cache no longer stay in the list.
+- One installer window shows "D?" instead of a question. Bochs shows the same broken text, so it is a bug in the
+  installer's own tool and not in the emulator.
+- The Bochs BIOS packaged by Ubuntu crashes in a loop. Its older "legacy" BIOS works, and so `tools/bochs_compare.sh` uses it.
+- PC and phone end in exactly the same state after the same input: same guest time, same registers.
+- CPU-Z: the Vintage Edition 1.04 is made for Windows 95/98, 2.x versions run on XP, 3.x needs Windows 7. Windows 2000 is
+  not confirmed anywhere. CheckIt was a paid product, so you need to supply it.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Floppy 720 KB, 1.2 MB, 1.44 MB; CD with and without floppy emulation; hard disk | all start |
+| Boot choice with three drives present | follows the order given |
+| 10 boots in a row with clean switch-off | PC yes, phone yes |
+| File system written by the guest, checked with Linux' `fsck` | no errors |
+| Original image after all tests | unchanged (SHA-256) |
+| Program killed 25 times during writes | no finished write lost |
+| Protected mode, 52 lines of results | equal to Bochs |
+| Speed while starting FreeDOS | PC 237, phone 111 million instructions/s |
+
+**Known limits:** no JEMM before M4; a sudden power loss of the whole phone can damage the newest disk changes; mouse
+movement, disk DMA and a second hard disk are written but not tested yet.
+
+**M2 passed.**

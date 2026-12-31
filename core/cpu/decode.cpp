@@ -15,7 +15,7 @@ struct Decoder {
     bool& ends;
     int& vector;       // not -1: decoding failed with this exception
     int n = 0;         // bytes used
-    int os = 1;        // operand size index: 1 = 16 bits, 2 = 32 bits
+    int os = c.big ? 2 : 1;  // operand size index: 1 = 16 bits, 2 = 32 bits
     int seg = -1;      // segment prefix
     int rep = 0;       // 0, 0xF2 or 0xF3
     bool lock = false, lock_ok = false;
@@ -113,7 +113,7 @@ struct Decoder {
 };
 
 void Decoder::run() {
-    in.amask = 0xFFFF;
+    in.amask = c.big ? 0xFFFFFFFF : 0xFFFF;
     in.base = in.index = RZERO * 4;
     in.scale = 0;
     in.seg = DS;
@@ -127,8 +127,8 @@ void Decoder::run() {
             case 0x3E: seg = DS; continue;
             case 0x64: seg = FS; continue;
             case 0x65: seg = GS; continue;
-            case 0x66: os = 2; continue;
-            case 0x67: in.amask = 0xFFFFFFFF; continue;
+            case 0x66: os = c.big ? 1 : 2; continue;
+            case 0x67: in.amask = c.big ? 0xFFFF : 0xFFFFFFFF; continue;
             case 0xF0: lock = true; continue;
             case 0xF2: case 0xF3: rep = op; continue;
             case 0x0F: two_byte(u8()); break;
@@ -313,12 +313,38 @@ void Decoder::one_byte(uint8_t op) {
         case 0xFC: in.fn = ops::cld; return;
         case 0xFD: in.fn = ops::std; return;
         case 0xFE: case 0xFF: group_ff(size); return;
-        default: fail(EX_UD); return;  // 63 (ARPL) exists only in protected mode
+        case 0x63: if (!c.protected_mode()) fail(EX_UD); modrm(); in.fn = ops::not_built; ends = true; return;
+        default: fail(EX_UD); return;
     }
 }
 
 void Decoder::two_byte(uint8_t op) {
+    if (c.model != Model::I386) {
+        switch (op) {
+            case 0x08: case 0x09: in.fn = ops::nop; return;  // INVD, WBINVD
+            case 0xB0: case 0xB1: case 0xC0: case 0xC1: {
+                const int size = op & 1 ? os : 0;
+                modrm();
+                regs(size);
+                in.fn = (op < 0xC0 ? ops::cmpxchg : ops::xadd)[mem()][size];
+                lock_ok = mem();
+                return;
+            }
+            case 0xC8 ... 0xCF: in.rm = slot(op & 7, 2); in.fn = ops::bswap; return;
+        }
+    }
     switch (op) {
+        case 0x00:
+        case 0x02: case 0x03:
+            if (!c.protected_mode()) return fail(EX_UD);
+            modrm();
+            regs(1);
+            in.aux = uint8_t(reg);
+            if (op == 0 && reg < 4) { in.fn = ops::task_reg[mem()]; return; }
+            if (op == 0 && reg > 5) return fail(EX_UD);
+            in.fn = ops::not_built;
+            ends = true;
+            return;
         case 0x01:
             modrm();
             regs(1);
@@ -327,6 +353,7 @@ void Decoder::two_byte(uint8_t op) {
                 case 2: case 3: need_mem(); in.fn = ops::load_table[reg & 1][os - 1]; return;
                 case 4: in.fn = ops::smsw[mem()]; return;
                 case 6: in.fn = ops::lmsw[mem()]; ends = true; return;
+                case 7: need_mem(); if (c.model == Model::I386) fail(EX_UD); in.fn = ops::nop; return;  // INVLPG
                 default: fail(EX_UD); return;
             }
         case 0x06: in.fn = ops::clts; return;
