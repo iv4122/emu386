@@ -23,7 +23,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 **Findings**
 - Keeping instructions decoded nearly doubles the interpreter's speed (162 to 310 million/s on the PC).
 
-**Result:** tests pass on x86-64 and ARM64. Commit `09a8d2a`.
+**Result:** tests pass on x86-64 and ARM64. Commit `5de1923`.
 
 ## Iteration 2 - M0: measurements on the phone (2026-12-31)
 
@@ -42,7 +42,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | Upper limit for a JIT | 3340 million instructions/s | - |
 | JIT memory in an app | works | yes |
 
-**M0 passed.** Commit `1c5a165`.
+**M0 passed.** Commit `82e1647`.
 
 ## Iteration 3 - M1: 386 processor, real mode (2026-12-31)
 
@@ -65,7 +65,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | Speed on the PC | 430 million instructions/s |
 | Speed on the phone | not measured yet |
 
-**M1 passed.** Commit `59c75b4`.
+**M1 passed.** Commit `a7b278a`.
 
 ## Iteration 4 - M2: BIOS, FreeDOS media, 32-bit protected mode basics (2026-12-31)
 
@@ -123,4 +123,4 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 **Known limits:** no JEMM before M4; a sudden power loss of the whole phone can damage the newest disk changes; mouse
 movement, disk DMA and a second hard disk are written but not tested yet.
 
-**M2 passed.** Commit `53bac2e`. The full test run (three builds) takes about one minute.
+**M2 passed.** Commit `3aa10ce`. The full test run (three builds) takes about one minute.
