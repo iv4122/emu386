@@ -1,0 +1,341 @@
+# x86 PC emulator for Android: plan
+
+**Goal:** a PC emulator written from scratch that runs Windows on an Android phone, in this order:
+
+1. **Stage A:** Windows 98 SE
+2. **Stage B:** USB
+3. **Stage C:** Windows 2000, then Windows XP
+4. **Stage D:** 3D acceleration
+5. **Stage E (optional):** Windows XP x64
+
+**Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
+
+**Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
+**Status:** M0 in progress: PC part done, phone tests waiting for the phone. Version 5, 2026-12-31.
+
+Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
+
+## 1. Why this order
+
+| Step | Must come after | Reason |
+|---|---|---|
+| Windows 98 | - | Lowest requirements (486DX/66, 16 MB), and it proves the CPU, disk and video |
+| JIT | Windows 98 on the interpreter | A crash then points to the JIT and not to a device bug |
+| USB | Windows 98 | Gives every later Windows a pointer that follows the finger exactly. The controller must also be in the machine before 2000/XP are installed (see "hardware freeze") |
+| CPU upgrade + ACPI | JIT | 2000/XP and 3D both need it. **ACPI has to exist before 2000/XP are installed:** Microsoft does not support switching a non-ACPI install to ACPI, it needs a reinstall |
+| Windows 2000 | CPU upgrade + ACPI | Same kernel family as XP but lighter (133 MHz, 64 MB) and has no product activation, so it is the better first NT target |
+| Windows XP | Windows 2000 | Needs 233 MHz and 64 MB at minimum, so it needs the fastest JIT |
+| 3D: Voodoo 2 | CPU upgrade (fast floating point) | 3D games are limited by CPU and FPU speed before graphics |
+| 3D: VMware SVGA 3D | Windows 98 **and** XP working | One device serves both Windows families, but each has its own driver to test |
+| Windows XP x64 *(optional)* | Everything else | Needs a 64-bit guest CPU, which is close to a second CPU project, and offers little that 32-bit XP does not |
+
+**One step can move:** Voodoo 2 (M14) does not depend on 2000/XP. If Windows 98 games matter more to you than XP, it can go straight after M11.
+
+## 2. What the later stages change in the early ones
+
+These are cheap to design in now and expensive to add later.
+
+| Early milestone | Change |
+|---|---|
+| M2 chipset | Build the full multi-function south bridge layout (IDE, USB, power management) with proper PCI interrupt routing. Unused functions stay hidden |
+| M2 memory map | Up to 1 GB guest RAM and large PCI memory windows for 3D cards |
+| M2 disk | A realistic completion delay. The Windows 2000 installer has a bug that fills the disk with logs if write interrupts come too early |
+| M2 disk images | The original image is never written to. Changes go to a separate file, so an installed system can always be reset to clean |
+| M3 display | The screen is composed on the GPU from a command queue, so a 3D card can later draw into the same picture |
+| M3 save states | Versioned, with one section per device, because the hardware keeps growing. Each one is tied to its exact disk state |
+| M1, M3, M4 | Leave room for 64-bit registers and addresses in the decoder, save states and TLB, in case Stage E is done |
+| M4 paging | Include write protection in kernel mode (WP), 4 MB pages (PSE) and global pages (PGE), hidden until M11 |
+| M7 JIT | Reserve host SIMD registers and design the three floating-point modes of section 5 from the start |
+
+**Hardware freeze.** The emulator has two fixed machine profiles, and each virtual disk remembers its own. A profile does not change once Windows is installed on it. For the same reason, **the final image of a system is made only when all hardware of its profile exists**: Windows 98 after M9, Windows 2000 in M12.
+
+| | `win98` profile | `nt` profile (2000, XP) |
+|---|---|---|
+| CPU shown to the guest | Pentium | Pentium III class |
+| Power/firmware | APM, no ACPI | ACPI, single CPU, no APIC |
+| RAM / disk default | 128 MB / 4 GB | 512 MB / 10 GB |
+| Video | Cirrus GD5446 | Cirrus GD5446, later VMware SVGA II |
+| Sound | Sound Blaster 16 | AC'97 |
+| USB | UHCI (USB 1.1) | UHCI (USB 1.1) |
+
+3D cards are added as an explicit user choice on top of a profile. Stage E would add a third profile, `nt64`: 64-bit CPU with SSE2, ACPI with APIC, 1 GB RAM.
+
+## 3. Definition of done
+
+- **Stage A:** Windows 98 SE installs on the phone from the user's ISO; Explorer, Paint and Solitaire work; touch, on-screen keyboard and sound work; a session survives Android killing the app.
+- **Stage B:** the pointer lands exactly where the finger touches; a virtual USB stick works; at least one real USB device plugged into the phone works in the guest.
+- **Stage C:** Windows 2000 and XP install, boot, shut down cleanly, and are usable for simple programs.
+- **Stage D:** a Glide and a Direct3D game from about 1998 are playable in Windows 98; a simple Direct3D 9 or OpenGL program runs accelerated in XP.
+
+- **Every stage:** the finished hard disk images below exist, and the user can pick any of them in the app and boot from it.
+
+### Hard disk images
+
+| Image | Made in | Contents |
+|---|---|---|
+| `freedos` | M2 | FreeDOS. Free software, so it can ship inside the app |
+| `win98-test` | M5 | First working install, for development only. Replaced in M9 |
+| `win98-clean`, `win98-ready` | M9 | Windows 98 SE on the finished `win98` profile |
+| `win2000-clean`, `win2000-ready` | M12 | Windows 2000 Advanced Server SP4 (the CD provided) |
+| `winxp-clean`, `winxp-ready` | M13 | Windows XP Professional SP3 |
+| `winxp64-clean`, `winxp64-ready` | M16 *(optional)* | Windows XP Professional x64 SP2 |
+| `win98-voodoo` | M14 | `win98-ready` plus Voodoo 2 card and drivers |
+| `win98-3d`, `winxp-3d` | M15 | The ready images plus VMware SVGA 3D and drivers |
+
+- **clean** = straight after setup. **ready** = drivers installed, 800x600 in 16-bit color, sound, USB pointer.
+- Installs are done on the PC build, which is faster, and the same image then runs on the phone.
+- **An image is finished when** it was shut down cleanly, passes the Windows disk check, and boots 10 times in a row on both the PC and the phone.
+- **The Windows images are for your own use.** They are made from your CDs and contain your product keys, so they are never committed to git, bundled in the app or published. Setup uses a neutral user name.
+
+Not in scope: Windows Vista and later, other 64-bit systems, several guest CPUs, Play Store release.
+
+## 4. Decisions
+
+| Topic | Choice | Why |
+|---|---|---|
+| Core language | C++20, no Android dependencies | Same core runs in fast PC tests and in the app through the NDK |
+| App | Kotlin, thin UI over JNI | Only display, input, audio, files, USB permission and lifecycle |
+| CPU execution | Interpreter first, ARM64 JIT second | The interpreter stays as the correctness reference |
+| Chipset | i440FX + PIIX3 IDE/USB + PIIX4 power management | Supported by SeaBIOS, known to all three Windows versions |
+| BIOS | SeaBIOS + SeaVGABIOS, unmodified (LGPL) | ACPI tables are ours, passed in through its table loader |
+| Disk image | Raw `.img` plus a small `machine.json` (system, profile, RAM, cards). Packed as one `.zip` for copying | Raw works with other tools. Zip shrinks the empty space, so a 4-10 GB disk copies as its real contents |
+| 2D video | Standard VGA, then Cirrus GD5446 | Drivers ship with Windows |
+| Network | NE2000-compatible PCI (RTL8029), through NAT, off by default | These Windows versions get no security updates |
+| USB | UHCI first. EHCI (USB 2.0) only if M10 shows it is needed | UHCI works in all three |
+| 3D, first | **3dfx Voodoo 2** | Games talk almost directly to the card, which suits a slow emulated CPU. One device covers Glide, early Direct3D and OpenGL games |
+| 3D, second | **VMware SVGA II with 3D** | Publicly documented, with MIT-licensed headers. Guest drivers exist: SoftGPU for 98, VMware Tools for XP. We write a device, not Windows drivers |
+
+Bochs, QEMU, 86Box and VirtualBox are used only as external programs to compare behavior against. No code is copied from them.
+
+**Alternative:** if you only need these systems running, porting QEMU or DOSBox-X is much less work. This plan assumes writing our own is the point.
+
+## 5. Architecture
+
+```
+Android app (Kotlin): screen, touch, keyboard, files, USB permission, lifecycle
+        | JNI
+Host layer: GLES renderer, Oboe audio, file descriptors, libusb, clock
+        |
+Machine profile -> event scheduler, memory map, port I/O, save states
+   |-- CPU: decoder -> interpreter | ARM64 JIT, soft MMU + TLB, x87/MMX/SSE
+   |-- Chipset: PIC, PIT, DMA, CMOS/RTC, 8042, PCI, IDE/ATAPI, floppy, ACPI
+   |-- USB: UHCI -> virtual tablet, keyboard, stick | real devices
+   |-- Video: VGA, Cirrus, SVGA II     3D: Voodoo 2, SVGA 3D
+   '-- Audio: SB16 + OPL3, AC'97       Net: RTL8029 + NAT
+```
+
+**Threads:** the phone has two fast cores. One runs the guest CPU, the other the renderer. Audio, disk and the software 3D rasterizer use the six small cores.
+
+**Time:** the guest clock follows real time in the app. PC tests use an instruction-count clock, so every run is repeatable and two traces can be compared line by line.
+
+**Choosing the disk to boot from**
+
+The app opens with a list of images: name, system, size, last screenshot. Tap one to boot from it.
+
+| Setting | Options |
+|---|---|
+| Boot hard disk (C:) | Any image in the list. One can be the default and start directly |
+| Second hard disk | Another image, for example to copy files between systems |
+| CD and floppy | An `.iso` or floppy image. Can be changed while running |
+| Boot order | Hard disk, CD, floppy |
+| Image actions | Import (`.zip` or `.img`), new empty disk, duplicate, reset to clean, export, delete |
+
+- Hard disks can only be changed while the machine is off.
+- The image decides the machine profile. If `machine.json` is missing, the app asks which system is inside.
+- An image can only be used in one place at a time.
+- Each image keeps its own save state, so you can switch between Windows 98 and XP and continue where you left off.
+- The PC build has the same choice on the command line.
+
+**JIT outline**
+- Translate basic blocks, cached by physical address + CPU mode, and chain them directly.
+- Keep the 8 guest registers in fixed host registers, and compute flags only when something reads them.
+- Inline the TLB lookup, with a slow path for I/O, page faults and pages holding translated code.
+- Keep a table from host address to guest EIP, so faults are reported at the exact instruction.
+- Detect ARM features at run time. These cores are ARMv8.2, so newer flag instructions are missing.
+
+**Floating point**
+
+| Guest mode | How it runs | Used by |
+|---|---|---|
+| x87 set to 64-bit precision | Exact 80-bit software (Berkeley SoftFloat) | Default after reset, precise math |
+| x87 set to 24/53-bit precision | Native ARM float/double | Most compiled programs, Direct3D games |
+| SSE | Native ARM SIMD | XP-era programs, 3D drivers |
+
+64-bit integers loaded with FILD stay exact in every mode, because programs copy data that way. The fast modes arrive in M11.
+
+**Layout:** `core/` (cpu, jit, mem, devices, usb, video3d, machine), `host/` (desktop, android), `app/`, `firmware/`, `tests/`, `tools/`.
+
+## 6. Milestones
+
+Each one ends with a pass/fail check. The next does not start until it passes, unless marked optional.
+
+| # | Milestone | Exit check | New code *(estimate)* | My writing time *(estimate)* |
+|---|---|---|---|---|
+| | **Stage A: Windows 98** | | | |
+| M0 | Toolchain and risk tests | JIT memory works in a real APK on the phone; interpreter-loop speed and GPU features recorded | 0.5k lines | 2 min |
+| M1 | 386 interpreter, real mode | All non-revoked 80386 single-step tests pass, exceptions listed by name | 5k | 22 min |
+| M2 | PC hardware, disk images, DOS boots (on PC) | SeaBIOS starts FreeDOS from floppy, disk and CD; the boot image is chosen on the command line; the original image stays unchanged. **Result: `freedos` image** | 5.5k | 24 min |
+| M3 | Android app shell and image list | The same FreeDOS image runs on the phone with touch keyboard and save state; with three images in the list, the chosen one boots each time; import, reset and export work | 3k | 13 min |
+| M4 | Protected mode, paging, V86, x87, Pentium | test386.asm passes; x87 matches the PC's real CPU; an i386 Linux boots to a shell | 5k | 22 min |
+| M5 | **Windows 98 on the PC build** | Full install from ISO, then 10 clean reboots in a row. **Result: `win98-test` image** | 1.5k | 7 min |
+| M6 | Windows 98 on the phone | The image made on the PC boots; a fresh install on the phone also completes; session survives the app being killed | 1k | 4 min |
+| M7 | ARM64 JIT | Matches the interpreter in lockstep over a full Windows 98 boot; at least 4x faster | 7k | 30 min |
+| M8 | Comfort | 800x600 in 16-bit color, SB16 sound, network | 3.5k | 15 min |
+| | **Stage B: USB** | | | |
+| M9 | Virtual USB | Linux, then Windows 98, detect the tablet, keyboard and stick; touch is exact. **Result: final `win98` images** | 2.5k | 11 min |
+| M10 | Real USB devices *(optional)* | A mouse or gamepad plugged into the phone works in the guest, without root | 1.5k | 7 min |
+| | **Stage C: Windows 2000 and XP** | | | |
+| M11 | Pentium III class CPU, ACPI, JIT round 2 | SSE/MMX match the PC's real CPU; Linux boots with ACPI; 400 million instructions/s sustained for 10 minutes | 5k | 22 min |
+| M12 | AC'97 sound, then **Windows 2000** | Installs with the ACPI HAL on the PC, then the phone; 10 clean reboots; clean power-off. **Result: `win2000` images** | 2k | 9 min |
+| M13 | **Windows XP** | Same checks as M12; boot time on the phone recorded; switching between the 98, 2000 and XP images works. **Result: `winxp` images** | 0.5k | 2 min |
+| | **Stage D: 3D** | | | |
+| M14 | **Voodoo 2** | 3dfx driver test programs and two real games run in Windows 98; GPU output matches the software rasterizer. **Result: `win98-voodoo` image** | 5k | 22 min |
+| M15 | **VMware SVGA II + 3D** | The developer kit's sample programs run; then Direct3D/OpenGL in 98 (SoftGPU) and XP (VMware Tools). **Result: `win98-3d` and `winxp-3d` images** | 8k | 35 min |
+| | **Stage E: 64-bit** *(optional)* | | | |
+| M16 | 64-bit CPU, APIC, then **Windows XP x64** | 64-bit instructions match the PC's real CPU; 64-bit Linux boots; XP x64 installs and passes the M12 checks. **Result: `winxp64` images** | 9k | 39 min |
+
+**About the time:** the last column is how long I (Claude) take to generate that code, allowing for writing it about three times over. It totals about 4 hours, plus 40 minutes if Stage E is done. It leaves out debugging analysis, builds, test runs, Windows installs and your steps on the phone. **M5, M7, M12 and M15** will be mostly debugging, and I can't put an honest number on that, so progress there is judged by the exit checks.
+
+### M0 in detail
+1. Install the build tools listed in section 9, create the git repository (with `files/` and all disk images ignored from the first commit) and the build skeleton.
+2. **JIT memory test, in an APK rather than an adb shell binary** (their SELinux rules differ). Try in order: anonymous memory switched RW to RX with `mprotect`, then a `memfd` mapped twice as ART does. Android blocks some variants (`execmod`).
+3. **Speed test:** a small dispatch loop with TLB lookups on a Cortex-A76 core for 10 minutes, to include thermal throttling.
+4. Record page size, CPU features, big-core numbers, OpenGL ES and Vulkan versions, and USB host support.
+
+**M0 results so far** (2026-12-31)
+
+| Check | PC (i7-11800H) | Phone |
+|---|---|---|
+| Speed test program gives the right answer | yes, x86-64 and ARM64 | waiting |
+| Interpreter, decoding every time | 162 million instructions/s | waiting |
+| Interpreter with decoded cache | 310 million/s | waiting (needs 100) |
+| Upper limit for a JIT (native code, memory through the TLB) | 6500 million/s | waiting |
+| JIT memory in a real app | - | waiting |
+
+The decoded cache nearly doubles the speed, so M1 uses it.
+
+If no JIT memory method works, Stage A continues on the interpreter, and **Stages C and D are dropped**: they are not realistic without a JIT.
+
+## 7. Speed targets
+
+| Stage | Guest speed on the phone *(estimate)* | What to expect |
+|---|---|---|
+| Interpreter (M6) | 50-100 million instructions/s | Windows 98 usable but slow |
+| JIT (M7) | 250-500 million instructions/s | Windows 98 comfortable |
+| JIT round 2 (M11) | 400 million/s or more, sustained | Windows 2000 fine; **XP only a little above its minimum** and slow to boot |
+| Voodoo 2 (M14) | - | 640x480 games from about 1998, roughly 15-30 fps |
+| XP x64 (M16) | Not estimated | Slower and more memory-hungry than 32-bit XP. Decided after XP is measured in M13 |
+| SVGA 3D (M15) | - | Works, but probably slow. SoftGPU's own figures are 30-100 fps on a desktop i7 with a GTX 1650 |
+
+This is a budget phone. A faster phone would mostly help XP and M15.
+
+**Go/no-go points:** M0 checks the first row. If M11 misses its target, Windows 2000 still goes ahead, and XP and M15 are reconsidered with you.
+
+## 8. Testing
+
+| Level | What | Notes |
+|---|---|---|
+| Instructions | SingleStepTests/80386, captured from a real 386EX | Its README says only the real-mode set exists so far. Downloaded, not redistributed (no clear license) |
+| Protected mode | test386.asm (GPL-3) | Run as a separate ROM image, not linked in |
+| Ring-3 code, x87, MMX, SSE | Random 32-bit code run natively on this PC's i7 and compared | A real CPU as the reference, including 80-bit results |
+| System behavior | Trace comparison against Bochs | Faults, task switches, V86 |
+| JIT | Lockstep against the interpreter, on the phone through adb | Also under qemu-aarch64 on the PC |
+| USB, ACPI | Linux guest first, Windows second | Linux logs say what went wrong, Windows does not |
+| 3D | Software rasterizer as the reference, GPU output compared with it | SVGA II also has bare-metal sample programs in VMware's developer kit |
+| Disk images | Checksum of the original before and after use; kill the app during disk writes and check the disk | The original must never change |
+| Whole system | Boot FreeDOS, Linux, 98, 2000, XP; compare screenshots | Every new milestone boots all finished images again. Windows images stay local and are never committed |
+
+## 9. What is needed
+
+**Already here:** Android SDK (platform 34, build-tools 34/35, adb), WSL2 Ubuntu 20.04 with gcc and Docker, about 117 GB free on C:.
+
+**Space for the images** *(estimate)*: about 1 GB of real data for Windows 98, 2 GB for 2000 and 3 GB for XP. Clean, ready and 3D versions together need about 17 GB on the PC. On the phone, keep only the ones you use.
+
+**To install in M0**
+- Windows: JDK 17, Android NDK, CMake/Ninja (through the SDK), Android platform 36.
+- WSL: a separate Ubuntu 24.04 for this project with clang, cmake, ninja, nasm, gdb, qemu-user, bochs. The existing 20.04 stays untouched.
+
+**From you**
+
+| When | What |
+|---|---|
+| M0 | USB debugging enabled on the phone and a cable (adb sees no device now) |
+| M5 | Windows 98 SE CD image and product key - **received** |
+| M10 | A USB OTG adapter and a USB mouse or gamepad. The phone's port is then busy, so we switch to wireless debugging |
+| M12 | Windows 2000 CD image and product key - **received** (Advanced Server). Optional: a Professional CD image, which is lighter |
+| M13 | Windows XP CD image and product key - **received**, volume-license edition, so no online activation. Please confirm the key belongs to a license you hold |
+| M16 | Windows XP x64 CD image and product key - **received**, volume-license edition, same question |
+| M14 | 3dfx Voodoo 2 drivers and one or two games you own |
+| M15 | VMware Tools for XP |
+
+I won't download Windows, product keys or activation workarounds.
+
+**Received CD images** (in `files/`, checked 2026-12-31: complete, bootable, and SHA-1 matches publicly listed originals)
+
+| System | Edition | SHA-1 |
+|---|---|---|
+| Windows 98 | Second Edition, OEM full, English | `fa040cd3f7fd472e9612b1721bc72d7b82538450` |
+| Windows 2000 | **Advanced Server** SP4, retail, English | `863f4f267db01615f917473a402e2b61ca9b0c00` |
+| Windows XP | Professional SP3, volume license, English | `66ac289ae27724c5ae17139227cbe78c01eefe40` |
+| Windows XP x64 | Professional x64 SP2, volume license, English | `cd9479e1dbad7f26b8bdcf97e4aa71cbb8de932b` (found on one site only) |
+
+- **`files/` stays out of git** and out of the app. Product keys are only typed into setup, never copied into logs, scripts or this plan.
+- **Advanced Server** has the same kernel, drivers and ACPI support as Professional, so the emulator work is identical. It wants more memory (128 MB minimum, 256 MB recommended for the Server editions), which the 512 MB of the `nt` profile covers. Unneeded server services are switched off in the `ready` image.
+
+## 10. Known traps
+
+| Trap | What we do |
+|---|---|
+| **Windows 98:** VxD calls are `INT 20h` instructions that Windows overwrites with direct calls at run time | Self-modifying code is handled correctly and cheaply from the first JIT version |
+| **Windows 98:** much of USER and GDI is 16-bit protected-mode code | Segment loads, limits and 16-bit stacks are a fast path |
+| **Windows 98:** it misses some TLB flushes, which breaks it on some modern CPUs | Modest TLB, flushed fully on CR3 writes in the `win98` profile |
+| **Windows 98:** USB tablet support is uncertain. There are reports of 98 not finding the mouse in newer QEMU versions | Test early in M9. Fallback: steer the PS/2 mouse using the hardware cursor position |
+| **Windows 98:** has no built-in driver for USB sticks | Files go in through a CD image, or a driver you supply |
+| **Real USB:** the phone runs most sticks at USB 2.0 speed, which a USB 1.1 controller can't represent | M10 targets mice, gamepads and serial adapters. Sticks use the virtual one, or EHCI later |
+| **Real USB:** webcams and audio need isochronous transfers, unproven without root | Not promised in M10 |
+| **2000/XP:** frequent address-space switches make the TLB expensive | Global pages stay cached across CR3 writes in the `nt` profile |
+| **XP:** activation reacts to hardware changes, and the servers are reported to be shut down (community sources, no official statement found) | Profiles are frozen before install. Snapshot after setup. Check your license type before M13 |
+| **XP x64:** needs 64-bit drivers for every device, and does not run 16-bit programs | Only devices with a built-in or available x64 driver. No Voodoo 2 there |
+| **SVGA 3D on 98:** the standard SoftGPU build needs a CPU with SSE up to SSSE3 | Either a newer CPU level for that setup, or its non-SSE Windows 95 build, or our own build. Decided in M15 |
+| **All:** a page fault can hit in the middle of any instruction | Registers change only after all memory accesses succeeded; REP instructions can resume |
+| **All:** setup reboots several times | Automatic snapshot at each reboot |
+| **Images:** loading a save state with a different or newer disk destroys the file system | The app refuses a save state that does not match the disk |
+| **Images:** a system started on the wrong profile re-detects all hardware or fails to boot | The profile comes from the image, not from a separate setting |
+| **Images:** Android deletes the app's files on uninstall | Export to a normal folder, and a warning in the app |
+| **Images:** cards formatted as FAT32 can't hold files over 4 GB | Disks are unpacked to internal storage |
+| **Images:** a second hard disk can move the CD drive to another letter in Windows 98 | Noted in the app next to that setting |
+
+## 11. Main risks
+
+| Risk | Likelihood | Response |
+|---|---|---|
+| Debugging Windows takes far longer than the coding | High | Repeatable clock, trace comparison, snapshots; Linux boots first |
+| XP is too slow to be pleasant on this phone | High | M11 speed gate before starting it; Windows 2000 as the practical NT system |
+| Shader-based Direct3D 9 is slow or incomplete | High | M14 already covers the older games; M15 starts with fixed-function 3D |
+| JIT is correct in tests but fails in long sessions | Medium | Lockstep mode stays in the app as a debug option |
+| New hardware breaks an older Windows | Medium | Frozen profiles, and all earlier systems re-tested at each milestone |
+| Phone heats up and slows down | Medium | Sleep when the guest is idle, 10-minute tests |
+| Android refuses JIT memory | Low | Settled in M0 |
+| Android kills the app in the background | Certain | Save state on pause, from M3 on |
+
+## Sources
+- Windows 98 requirements: https://learn.microsoft.com/en-us/previous-versions/cc750587(v=technet.10)
+- Windows 2000 and XP requirements: https://kb.iu.edu/d/ahsa and https://kb.iu.edu/d/akma
+- HAL can't change from non-ACPI to ACPI (copy of Microsoft KB 309283): https://blog.csdn.net/afterain/article/details/2481691
+- Windows 2000 installer disk bug: https://github.com/qemu/qemu/blob/master/qemu-options.hx (`-win2k-hack`)
+- XP activation status: https://learn.microsoft.com/en-us/answers/a/12581571
+- CD image fingerprints: https://www.jdhodges.com/blog/sha1-crc-md5-windows-isos/ (2000), https://www.neowin.net/news/xp-sp3-integrated-images-on-msdn--technet/ (XP), https://forum.winworldpc.com/discussion/comment/169047 (98)
+- Windows 2000 Server memory: https://atmarkit.itmedia.co.jp/fwin2k/insiderseye/20000126win2kadvsv/20000126win2kadvsv.html
+- XP x64 needs a 64-bit CPU and 64-bit drivers: https://learn.microsoft.com/en-us/previous-versions/msdn10/bb190528(v=msdn.10); its CD fingerprint: https://iboysoft.com/howto/windows-xp-download.html
+- Phone hardware: https://m.gsmarena.com/motorola_moto_g_power_(2026)-ampp-14359.php
+- 80386 tests: https://github.com/SingleStepTests/80386
+- test386.asm: https://github.com/barotto/test386.asm
+- SeaBIOS: https://github.com/coreboot/seabios
+- ART's JIT memory: https://android.googlesource.com/platform/art/+/7913cf37c0/runtime/jit/jit_memory_region.cc
+- Android `execmod` limit: https://swiftshader.googlesource.com/SwiftShader/+/3f88826b531a81d6097c4e42a92f4f4d2d41ccd4%5E%21/
+- USB without root: https://android.googlesource.com/platform/external/libusb/+/refs/heads/android14-release/android/README
+- QEMU USB tablet: https://qemu.readthedocs.io/en/master/system/devices/usb.html
+- Voodoo 2 in other emulators: https://virtuallyfun.com/2017/06/23/using-voodoo-2-emulation-pcem-86box/
+- SoftGPU: https://github.com/JHRobotics/softgpu, CPU needs: https://github.com/JHRobotics/mesa9x
+- VMware SVGA developer kit (mirror): https://github.com/prepare/vmware-svga
+- From general knowledge, not looked up: which drivers ship inside each Windows version, VMware Tools' 3D support in XP, the Windows 98 traps in section 10 other than the USB mouse reports, the image traps there, and that XP x64 needs an APIC and runs no 16-bit programs. The milestones test them.

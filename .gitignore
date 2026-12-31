@@ -1,0 +1,30 @@
+# Private: CD images, product keys and installed systems never go into git
+/files/
+/images/
+*.iso
+*.img
+*.vhd
+*.qcow2
+*.key
+*.jks
+*.keystore
+*.zip
+
+# Build output
+build/
+out/
+.cxx/
+.gradle/
+.kotlin/
+local.properties
+*.apk
+*.o
+*.a
+*.so
+*.log
+.idea/
+.vscode/
+__pycache__/
+
+# Downloaded test suites (not redistributed)
+/tests/external/
