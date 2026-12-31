@@ -23,7 +23,7 @@ add_library(emucore STATIC
   core/devices/pic.cpp core/devices/pit.cpp core/devices/dma.cpp core/devices/rtc.cpp core/devices/keyboard.cpp core/devices/fwcfg.cpp
   core/devices/pci.cpp core/devices/ide.cpp core/devices/floppy.cpp core/devices/vga.cpp
   core/probe_report.cpp core/bench/minicpu.cpp core/bench/corebench.cpp core/jit/jitmem_probe.cpp
-  core/cpu/cpu.cpp core/cpu/protect.cpp core/cpu/decode.cpp core/cpu/exec.cpp)
+  core/cpu/cpu.cpp core/cpu/protect.cpp core/cpu/decode.cpp core/cpu/exec.cpp core/cpu/fpu.cpp core/cpu/float80.cpp)
 target_include_directories(emucore PUBLIC core)
 if(EMU_CHECKED)  # the M0 measuring tool takes minutes to compile with checks
   set_source_files_properties(core/bench/minicpu.cpp PROPERTIES COMPILE_OPTIONS -fno-sanitize=all)
@@ -54,7 +54,8 @@ else()
   add_executable(test_state tests/test_state.cpp)
   add_executable(test_runner tests/test_runner.cpp)
   add_executable(run_sst386 tests/sst386/run_sst386.cpp)
-  foreach(t test_m0 test_cpu test_disk test_state test_runner run_sst386)
+  add_executable(run_test386 tests/test386/run_test386.cpp)
+  foreach(t test_m0 test_cpu test_disk test_state test_runner run_sst386 run_test386)
     target_link_libraries(${t} PRIVATE emucore Threads::Threads)
     target_compile_options(${t} PRIVATE -Wall -Wextra)
   endforeach()
@@ -67,6 +68,8 @@ else()
   add_test(NAME state COMMAND test_state ${CMAKE_SOURCE_DIR}/images/freedos ${CMAKE_SOURCE_DIR}/firmware ${STATE_POINTS})
   add_test(NAME runner COMMAND test_runner ${CMAKE_SOURCE_DIR}/images/freedos ${CMAKE_SOURCE_DIR}/firmware)
   add_test(NAME vga COMMAND bash ${CMAKE_SOURCE_DIR}/tests/vga/run.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:emu386>" ${DOS_TEST})
+  set(TEST386_DIR "$ENV{HOME}/ext/test386" CACHE PATH "test386.asm, see tools/get_test386.sh")
+  add_test(NAME test386 COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test386/run.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:run_test386>" ${TEST386_DIR} ${CMAKE_BINARY_DIR}/test386)
   add_test(NAME sst386 COMMAND run_sst386 ${SST386_DIR} -n ${SST386_EVERY} -v 1)
 endif()
 

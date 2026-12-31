@@ -51,7 +51,7 @@ template <class T> EMU_INLINE T operand(Cpu& c, const Insn* i, int place) {
     return place == ops::INMEM ? c.read<T>(i, i->seg, address(c, i)) : get<T>(c, i->rm);
 }
 
-// Read-modify-write of memory. `f` returns the new value and may set flags; they are kept only if the write succeeds.
+// Read-modify-write of memory. `f` returns the new value and may set flags.
 template <class T, class F> EMU_INLINE void modify(Cpu& c, const Insn* i, u32 off, F f) {
     if (T* p = c.write_ptr<T>(i->seg, off); EMU_LIKELY(p != nullptr)) {
         T v;
@@ -59,13 +59,8 @@ template <class T, class F> EMU_INLINE void modify(Cpu& c, const Insn* i, u32 of
         v = f(v);
         std::memcpy(p, &v, sizeof v);
     } else {
-        T v = c.read<T>(i, i->seg, off);
-        const Flags before = c.f;
-        v = f(v);
-        const Flags after = c.f;
-        c.f = before;
-        c.write<T>(i, i->seg, off, v);
-        c.f = after;
+        c.check_write(i, i->seg, off, sizeof(T));  // after this, neither access can fail
+        c.write<T>(i, i->seg, off, f(c.read<T>(i, i->seg, off)));
     }
 }
 template <class T, class F> EMU_INLINE void modify_operand(Cpu& c, const Insn* i, int place, F f) {
@@ -434,20 +429,25 @@ template <class T> H(h_popa) {
     drop(c, 8 * sizeof(T));
     NEXT;
 }
-template <class T> H(h_pushf) { push<T>(c, i, T(c.get_eflags() & ~(F_RF | F_VM))); NEXT; }
-constexpr u32 kPopf = F_ARITH | F_TF | F_IF | F_DF | F_IOPL | F_NT;
-template <class T> EMU_INLINE u32 popf_mask(const Cpu& c) { return sizeof(T) == 4 && c.model != Model::I386 ? kPopf | F_AC : kPopf; }
+// In virtual 8086 mode these belong to the monitor program, unless it has given the I/O privilege away.
+EMU_INLINE void v86_sensitive(Cpu& c, const Insn* i) { if (EMU_UNLIKELY(c.v86()) && c.iopl() < 3) c.fault(i, EX_GP); }
+template <class T> H(h_pushf) {
+    v86_sensitive(c, i);
+    push<T>(c, i, T(c.get_eflags() & ~(F_RF | F_VM)));
+    NEXT;
+}
 template <class T> H(h_popf) {
+    v86_sensitive(c, i);
     const T v = peek<T>(c, i, 0);
     drop(c, sizeof(T));
-    c.set_eflags(v, popf_mask<T>(c));
+    c.set_eflags(v, c.loadable_flags(sizeof(T)));
     END_BLOCK;
 }
 template <class T> H(h_enter) {
     const u32 m = c.sp_mask;
     u32 sp = (c.r[ESP] - u32(sizeof(T))) & m, bp = c.r[EBP];
     c.write<T>(i, SS, sp, T(bp));
-    const u32 frame = sp;
+    const u32 frame = merge(c.r[ESP], sp, m);
     for (u32 n = 1; n < i->imm2; n++) {
         bp = (bp - u32(sizeof(T))) & m;
         const T v = c.read<T>(i, SS, bp);
@@ -458,8 +458,10 @@ template <class T> H(h_enter) {
         sp = (sp - u32(sizeof(T))) & m;
         c.write<T>(i, SS, sp, T(frame));
     }
+    sp = (sp - i->imm) & m;
+    c.check_write(i, SS, sp, 1);  // the new stack pointer has to be usable
     put<T>(c, EBP * 4, T(frame));
-    c.r[ESP] = merge(c.r[ESP], sp - i->imm, m);
+    c.r[ESP] = merge(c.r[ESP], sp, m);
     NEXT;
 }
 template <class T> H(h_leave) {
@@ -548,31 +550,32 @@ template <int Place, class T> H(h_call_ind) {
     DISPATCH;
 }
 
-EMU_INLINE void far_jump(Cpu& c, const Insn* i, u16 sel, u32 target, bool returning = false) {
-    if (c.protected_mode()) return c.set_cs(c.code_target(i, sel, target, returning), sel, target);
+EMU_INLINE void far_jump(Cpu& c, const Insn* i, u16 sel, u32 target) {  // real and virtual 8086 mode
     check_target(c, i, target);
     c.load_seg_real(CS, sel);
     c.eip = target;
 }
 template <class T> EMU_INLINE void far_call(Cpu& c, const Insn* i, u16 sel, u32 target) {
-    if (c.protected_mode()) c.code_target(i, sel, target, false);  // its faults come before those of the pushes
     const u32 sp = (c.r[ESP] - u32(sizeof(T))) & c.sp_mask, sp2 = (sp - u32(sizeof(T))) & c.sp_mask;
     c.write<T>(i, SS, sp, c.seg[CS].sel);
     c.write<T>(i, SS, sp2, T(next_eip(c, i)));
     far_jump(c, i, sel, target);
     c.r[ESP] = merge(c.r[ESP], sp2, c.sp_mask);
 }
+template <class T, bool Call> EMU_INLINE void far_transfer(Cpu& c, const Insn* i, u16 sel, u32 target) {
+    if (c.prot) c.far_jump(i, sel, target, sizeof(T), Call);
+    else if (Call) far_call<T>(c, i, sel, target);
+    else far_jump(c, i, sel, target);
+}
 template <class T, bool Call> H(h_far_direct) {
-    if (Call) far_call<T>(c, i, i->imm2, i->imm);
-    else far_jump(c, i, i->imm2, i->imm);
+    far_transfer<T, Call>(c, i, i->imm2, i->imm);
     DISPATCH;
 }
 template <class T, bool Call> H(h_far_mem) {
     const u32 off = address(c, i);
     const T target = c.read<T>(i, i->seg, off);
     const u16 sel = c.read<u16>(i, i->seg, (off + u32(sizeof(T))) & i->amask);
-    if (Call) far_call<T>(c, i, sel, target);
-    else far_jump(c, i, sel, target);
+    far_transfer<T, Call>(c, i, sel, target);
     DISPATCH;
 }
 template <class T> H(h_ret_near) {
@@ -583,26 +586,32 @@ template <class T> H(h_ret_near) {
     DISPATCH;
 }
 template <class T> H(h_ret_far) {
+    if (c.prot) {
+        c.far_return(i, sizeof(T), i->imm, false);
+        DISPATCH;
+    }
     const T target = peek<T>(c, i, 0);
     const u16 sel = u16(peek<T>(c, i, sizeof(T)));
-    far_jump(c, i, sel, target, true);
+    far_jump(c, i, sel, target);
     drop(c, 2 * u32(sizeof(T)) + i->imm);
     DISPATCH;
 }
 template <class T> H(h_iret) {
+    if (c.prot) {
+        c.far_return(i, sizeof(T), 0, true);
+        DISPATCH;
+    }
+    v86_sensitive(c, i);
     const T target = peek<T>(c, i, 0);
     const u16 sel = u16(peek<T>(c, i, sizeof(T)));
     const T flags = peek<T>(c, i, 2 * sizeof(T));
-    if (c.protected_mode()) {
-        if (c.eflags & F_NT) c.not_built("return from a task (IRET with NT)");
-        if (sizeof(T) == 4 && flags & F_VM) c.not_built("virtual 8086 mode");
-    }
-    far_jump(c, i, sel, target, true);
+    far_jump(c, i, sel, target);
     drop(c, 3 * sizeof(T));
-    c.set_eflags(flags, sizeof(T) == 4 ? popf_mask<T>(c) | F_RF : kPopf);
+    c.set_eflags(flags, c.loadable_flags(sizeof(T)) | (sizeof(T) == 4 ? F_RF : 0));
     DISPATCH;
 }
 H(h_int) {
+    if (i->aux) v86_sensitive(c, i);  // INT n, not INT3, INTO and INT1
     c.interrupt(int(i->imm), next_eip(c, i), i);
     DISPATCH;
 }
@@ -667,8 +676,10 @@ template <bool Rep, class T> H(h_lods) {
     if constexpr (Rep) { REPEAT(one) } else one();
     NEXT;
 }
+template <class T> EMU_INLINE void check_port(Cpu& c, const Insn* i, u16 port) { if (EMU_UNLIKELY(c.io_sensitive())) c.check_io(i, port, sizeof(T)); }
 template <bool Rep, class T> H(h_ins) {
     const u32 d = stride<T>(c);
+    check_port<T>(c, i, u16(c.r[EDX]));
     auto one = [&]() ALWAYS {
         const u32 off = c.r[EDI] & i->amask;
         c.check_write(i, ES, off, sizeof(T));  // reading a port cannot be undone
@@ -681,6 +692,7 @@ template <bool Rep, class T> H(h_ins) {
 }
 template <bool Rep, class T> H(h_outs) {
     const u32 d = stride<T>(c);
+    check_port<T>(c, i, u16(c.r[EDX]));
     auto one = [&]() ALWAYS {
         const T v = c.read<T>(i, i->seg, c.r[ESI] & i->amask);
         c.bus().io_write(u16(c.r[EDX]), v, sizeof(T));
@@ -717,8 +729,18 @@ template <int Rep, class T> H(h_scas) {
 
 // --- ports
 
-template <class T, bool Dx> H(h_in) { set_acc<T>(c, T(c.bus().io_read(Dx ? u16(c.r[EDX]) : u16(i->imm), sizeof(T)))); NEXT; }
-template <class T, bool Dx> H(h_out) { c.bus().io_write(Dx ? u16(c.r[EDX]) : u16(i->imm), acc<T>(c), sizeof(T)); END_BLOCK; }
+template <class T, bool Dx> H(h_in) {
+    const u16 port = Dx ? u16(c.r[EDX]) : u16(i->imm);
+    check_port<T>(c, i, port);
+    set_acc<T>(c, T(c.bus().io_read(port, sizeof(T))));
+    NEXT;
+}
+template <class T, bool Dx> H(h_out) {
+    const u16 port = Dx ? u16(c.r[EDX]) : u16(i->imm);
+    check_port<T>(c, i, port);
+    c.bus().io_write(port, acc<T>(c), sizeof(T));
+    END_BLOCK;
+}
 
 // --- accumulator and flags
 
@@ -780,8 +802,10 @@ H(h_stc) { c.f.set_cf_of(true, c.f.of()); NEXT; }
 H(h_cmc) { c.f.set_cf_of(!c.f.cf(), c.f.of()); NEXT; }
 H(h_cld) { c.eflags &= ~F_DF; NEXT; }
 H(h_std) { c.eflags |= F_DF; NEXT; }
-H(h_cli) { c.eflags &= ~F_IF; NEXT; }
+EMU_INLINE void io_sensitive(Cpu& c, const Insn* i) { if (EMU_UNLIKELY(c.io_sensitive())) c.fault(i, EX_GP); }
+H(h_cli) { io_sensitive(c, i); c.eflags &= ~F_IF; NEXT; }
 H(h_sti) {
+    io_sensitive(c, i);
     if (!(c.eflags & F_IF)) {
         c.eflags |= F_IF;
         c.inhibit = Cpu::INTERRUPTS;
@@ -792,16 +816,31 @@ H(h_sti) {
 
 // --- system
 
+EMU_INLINE void privileged(Cpu& c, const Insn* i) { if (EMU_UNLIKELY(c.cpl != 0)) c.fault(i, EX_GP); }
 H(h_nop) { NEXT; }
-H(h_hlt) { c.eip = next_eip(c, i); c.halted = true; }
-H(h_wait) { if ((c.cr0 & (CR0_MP | CR0_TS)) == (CR0_MP | CR0_TS)) c.fault(i, EX_NM); NEXT; }
-// No coprocessor yet: its instructions do nothing, which is how software finds out.
+H(h_resync) {
+    c.budget += c.block->count - (i - c.block->insns);  // the rest of the block did not run
+    c.eip += i->off;
+    DISPATCH;
+}
+H(h_hlt) { privileged(c, i); c.eip = next_eip(c, i); c.halted = true; }
+H(h_wait) {
+    if ((c.cr0 & (CR0_MP | CR0_TS)) == (CR0_MP | CR0_TS)) c.fault(i, EX_NM);
+    if (EMU_UNLIKELY(!c.fpu_ready(i))) { [[clang::musttail]] return h_resync(c, i); }
+    NEXT;
+}
+H(h_fpu) {
+    if (EMU_UNLIKELY(c.cr0 & (CR0_EM | CR0_TS))) c.fault(i, EX_NM);
+    if (EMU_UNLIKELY(!c.fpu_execute(i))) { [[clang::musttail]] return h_resync(c, i); }
+    NEXT;
+}
+// Without a coprocessor its instructions do nothing, which is how software finds out.
 template <int Place> H(h_esc) {
     if (c.cr0 & (CR0_EM | CR0_TS)) c.fault(i, EX_NM);
     if (Place == ops::INMEM) c.read<u8>(i, i->seg, address(c, i));
     NEXT;
 }
-H(h_clts) { c.cr0 &= ~CR0_TS; NEXT; }
+H(h_clts) { privileged(c, i); c.cr0 &= ~CR0_TS; NEXT; }
 template <bool Idt, class T> H(h_store_table) {
     const TableReg& t = Idt ? c.idtr : c.gdtr;
     const u32 off = address(c, i);
@@ -810,46 +849,93 @@ template <bool Idt, class T> H(h_store_table) {
     NEXT;
 }
 template <bool Idt, class T> H(h_load_table) {
+    privileged(c, i);
     const u32 off = address(c, i);
     const u32 limit = c.read<u16>(i, i->seg, off), base = c.read<u32>(i, i->seg, (off + 2) & i->amask);
     (Idt ? c.idtr : c.gdtr) = {sizeof(T) == 2 ? base & 0xFFFFFF : base, limit};
     NEXT;
 }
-template <int Place> H(h_smsw) {
+template <int Place, class T> H(h_smsw) {  // a 32-bit register gets all of CR0
     if (Place == ops::INMEM) c.write<u16>(i, i->seg, address(c, i), u16(c.cr0));
-    else put<u16>(c, i->rm, u16(c.cr0));
+    else put<T>(c, i->rm, T(c.cr0));
     NEXT;
 }
 template <int Place> H(h_lmsw) {  // can set PE but not clear it
-    c.set_cr0((c.cr0 & ~0xEu) | (operand<u16>(c, i, Place) & 0xF));
+    privileged(c, i);
+    c.set_cr0(i, (c.cr0 & ~0xEu) | (operand<u16>(c, i, Place) & 0xF));
     END_BLOCK;
 }
-// SLDT STR LLDT LTR. The rest of the group arrives in M4.
+// SLDT STR LLDT LTR
 template <int Place> H(h_task_reg) {
     if (i->aux < 2) {
         const u16 sel = i->aux ? c.tss_sel : c.ldt_sel;
         if (Place == ops::INMEM) c.write<u16>(i, i->seg, address(c, i), sel);
         else put<u16>(c, i->rm, sel);
     } else {
+        privileged(c, i);
         const u16 sel = operand<u16>(c, i, Place);
         if (i->aux == 2) c.load_ldt(i, sel);
         else c.load_task(i, sel);
     }
     NEXT;
 }
-H(h_not_built) { c.eip += i->off; c.not_built("LAR, LSL, VERR, VERW or ARPL"); }
+template <int What, int Place> H(h_verify) {  // VERR VERW: only ZF tells the answer
+    Descriptor d;
+    const bool yes = c.look(i, operand<u16>(c, i, Place), What == 0 ? Cpu::READ : Cpu::WRITE, d);
+    set_flag_bits(c.f, F_ZF, yes ? F_ZF : 0);
+    NEXT;
+}
+template <bool Limit, int Place, class T> H(h_look) {  // LAR LSL
+    Descriptor d;
+    const bool yes = c.look(i, operand<u16>(c, i, Place), Limit ? Cpu::LIMIT : Cpu::ACCESS, d);
+    set_flag_bits(c.f, F_ZF, yes ? F_ZF : 0);
+    if (yes) put<T>(c, i->reg, T(Limit ? d.limit() : d.hi & 0x00FFFF00));
+    NEXT;
+}
+template <int Place> H(h_arpl) {  // writes only if something changes, so a read-only operand can be fine
+    const u16 rpl = get<u16>(c, i->reg) & 3, a = operand<u16>(c, i, Place), b = u16((a & ~3) | rpl);
+    const bool raised = (a & 3) < rpl;
+    if (raised && Place == ops::INMEM) c.write<u16>(i, i->seg, address(c, i), b);
+    if (raised && Place == ops::INREG) put<u16>(c, i->rm, b);
+    set_flag_bits(c.f, F_ZF, raised ? F_ZF : 0);
+    NEXT;
+}
+
+enum { CONTROL, DEBUG, TEST };
+EMU_INLINE int debug_register(Cpu& c, const Insn* i) {
+    if (c.dr[7] & 1u << 13) {  // the debugger protects its registers
+        c.set_dr7(c.dr[7] & ~(1u << 13));
+        c.dr[6] |= 1u << 13;
+        c.fault(i, EX_DB);
+    }
+    if (i->aux != 4 && i->aux != 5) return i->aux;
+    if (c.cr4 & CR4_DE) c.fault(i, EX_UD);
+    return i->aux + 2;
+}
 H(h_mov_from_ctl) {
-    const u32 v = i->imm2 == 1 ? c.dr[i->aux] : i->imm2 == 2 ? c.tr[i->aux] : i->aux == 0 ? c.cr0 : i->aux == 2 ? c.cr2 : c.cr3;
+    privileged(c, i);
+    u32 v;
+    if (i->imm2 == DEBUG) v = c.dr[debug_register(c, i)];
+    else if (i->imm2 == TEST) v = c.tr[i->aux];
+    else v = i->aux == 0 ? c.cr0 : i->aux == 2 ? c.cr2 : i->aux == 3 ? c.cr3 : c.cr4;
     put<u32>(c, i->rm, v);
     NEXT;
 }
 H(h_mov_to_ctl) {
+    privileged(c, i);
     const u32 v = get<u32>(c, i->rm);
-    if (i->imm2 == 1) c.dr[i->aux] = v;
-    else if (i->imm2 == 2) c.tr[i->aux] = v;
-    else if (i->aux == 0) c.set_cr0(v);
+    if (i->imm2 == DEBUG) {
+        const int n = debug_register(c, i);
+        if (n == 7) c.set_dr7(v);
+        else c.dr[n] = n == 6 ? (v & 0xE00F) | 0xFFFF0FF0 : v;
+    } else if (i->imm2 == TEST) c.tr[i->aux] = v;
+    else if (i->aux == 0) c.set_cr0(i, v);
     else if (i->aux == 2) c.cr2 = v;
-    else c.cr3 = v;
+    else if (i->aux == 4) c.set_cr4(i, v);
+    else {
+        c.cr3 = v;
+        c.flush_tlb();
+    }
     END_BLOCK;
 }
 
@@ -873,13 +959,78 @@ template <int Place, class T> H(h_xadd) {
     if (Place == ops::INMEM || i->reg != i->rm) put<T>(c, i->reg, old);
     NEXT;
 }
+H(h_cache) { privileged(c, i); NEXT; }  // INVD WBINVD: there is no cache to empty
+H(h_invlpg) {
+    privileged(c, i);
+    c.flush_page(c.seg[i->seg].base + address(c, i));
+    END_BLOCK;
+}
 H(h_bswap) { put<u32>(c, i->rm, __builtin_bswap32(get<u32>(c, i->rm))); NEXT; }
 
-H(h_fault) { c.fault(i, int(i->imm)); }
-H(h_resync) {
-    c.budget += c.block->count - (i - c.block->insns);  // the rest of the block did not run
-    c.eip += i->off;
-    DISPATCH;
+// --- added by the Pentium
+
+H(h_cmpxchg8b) {
+    const u32 off = address(c, i);
+    c.check_write(i, i->seg, off, 8);
+    const u32 lo = c.read<u32>(i, i->seg, off), hi = c.read<u32>(i, i->seg, (off + 4) & i->amask);
+    const bool same = lo == c.r[EAX] && hi == c.r[EDX];
+    c.write<u32>(i, i->seg, off, same ? c.r[EBX] : lo);
+    c.write<u32>(i, i->seg, (off + 4) & i->amask, same ? c.r[ECX] : hi);
+    if (!same) { c.r[EAX] = lo; c.r[EDX] = hi; }
+    set_flag_bits(c.f, F_ZF, same ? F_ZF : 0);
+    NEXT;
+}
+H(h_cpuid) {
+    enum : u32 { FPU = 1, DE = 1 << 2, PSE = 1 << 3, TSC = 1 << 4, MSR = 1 << 5, MCE = 1 << 7, CX8 = 1 << 8 };
+    const u32 leaf = c.r[EAX];
+    c.r[EAX] = c.r[EBX] = c.r[ECX] = c.r[EDX] = 0;
+    if (leaf == 0) {
+        c.r[EAX] = 1;
+        c.r[EBX] = 0x756E6547;  // GenuineIntel
+        c.r[EDX] = 0x49656E69;
+        c.r[ECX] = 0x6C65746E;
+    } else if (leaf == 1) {
+        c.r[EAX] = c.signature();
+        c.r[EDX] = FPU | DE | PSE | TSC | MSR | MCE | CX8;
+    }
+    NEXT;
+}
+EMU_INLINE void put_pair(Cpu& c, u64 v) { c.r[EAX] = u32(v); c.r[EDX] = u32(v >> 32); }
+H(h_rdtsc) {  // ends the block, because guest time only moves between blocks
+    if (c.cr4 & CR4_TSD && c.cpl) c.fault(i, EX_GP);
+    put_pair(c, c.tsc() + c.tsc_offset);
+    END_BLOCK;
+}
+enum : u32 { MSR_MC_ADDRESS = 0, MSR_MC_TYPE = 1, MSR_TR12 = 0x0E, MSR_TSC = 0x10, MSR_EVENTS = 0x11, MSR_COUNTER0 = 0x12, MSR_COUNTER1 = 0x13 };
+H(h_rdmsr) {
+    privileged(c, i);
+    switch (c.r[ECX]) {
+        case MSR_MC_ADDRESS: case MSR_MC_TYPE: put_pair(c, 0); break;
+        case MSR_TR12: put_pair(c, c.msr_tr12); break;
+        case MSR_TSC: put_pair(c, c.tsc() + c.tsc_offset); break;
+        case MSR_EVENTS: put_pair(c, c.msr_events); break;
+        case MSR_COUNTER0: case MSR_COUNTER1: put_pair(c, c.counter[c.r[ECX] - MSR_COUNTER0]); break;
+        default: c.fault(i, EX_GP);
+    }
+    END_BLOCK;
+}
+H(h_wrmsr) {
+    privileged(c, i);
+    const u64 v = u64(c.r[EDX]) << 32 | c.r[EAX];
+    switch (c.r[ECX]) {
+        case MSR_MC_ADDRESS: case MSR_MC_TYPE: break;
+        case MSR_TR12: c.msr_tr12 = u32(v); break;
+        case MSR_TSC: c.tsc_offset = v - c.tsc(); break;
+        case MSR_EVENTS: c.msr_events = u32(v); break;
+        case MSR_COUNTER0: case MSR_COUNTER1: c.counter[c.r[ECX] - MSR_COUNTER0] = v; break;
+        default: c.fault(i, EX_GP);
+    }
+    END_BLOCK;
+}
+
+H(h_fault) {
+    if (i->imm == EX_PF) c.page_fault(i, i->disp, i->imm2);
+    c.fault(i, int(i->imm));
 }
 
 }  // namespace
@@ -948,11 +1099,13 @@ const Handler in_imm[3] = PORT(h_in, false), in_dx[3] = PORT(h_in, true), out_im
 const Handler xlat = h_xlat, cbw[2] = W2(h_cbw), cwd[2] = W2(h_cwd), lahf = h_lahf, sahf = h_sahf, salc = h_salc;
 const Handler daa = h_daa<false>, das = h_daa<true>, aaa = h_aaa<false>, aas = h_aaa<true>, aam = h_aam, aad = h_aad;
 const Handler clc = h_clc, stc = h_stc, cmc = h_cmc, cld = h_cld, std = h_std, cli = h_cli, sti = h_sti;
-const Handler nop = h_nop, hlt = h_hlt, wait = h_wait, esc[2] = {h_esc<INREG>, h_esc<INMEM>}, clts = h_clts;
+const Handler nop = h_nop, hlt = h_hlt, wait = h_wait, esc[2] = {h_esc<INREG>, h_esc<INMEM>}, clts = h_clts, fpu = h_fpu;
 const Handler store_table[2][2] = {T2(h_store_table, false), T2(h_store_table, true)}, load_table[2][2] = {T2(h_load_table, false), T2(h_load_table, true)};
-const Handler smsw[2] = {h_smsw<INREG>, h_smsw<INMEM>}, lmsw[2] = {h_lmsw<INREG>, h_lmsw<INMEM>};
+const Handler smsw[2][2] = {T2(h_smsw, INREG), T2(h_smsw, INMEM)}, lmsw[2] = {h_lmsw<INREG>, h_lmsw<INMEM>};
 const Handler mov_from_ctl = h_mov_from_ctl, mov_to_ctl = h_mov_to_ctl;
-const Handler task_reg[2] = {h_task_reg<INREG>, h_task_reg<INMEM>}, not_built = h_not_built;
+const Handler task_reg[2] = {h_task_reg<INREG>, h_task_reg<INMEM>}, verify[2][2] = {{h_verify<0, INREG>, h_verify<0, INMEM>}, {h_verify<1, INREG>, h_verify<1, INMEM>}};
+const Handler look[2][2][2] = {{T2(h_look, false, INREG), T2(h_look, false, INMEM)}, {T2(h_look, true, INREG), T2(h_look, true, INMEM)}}, arpl[2] = {h_arpl<INREG>, h_arpl<INMEM>};
+const Handler cache = h_cache, invlpg = h_invlpg, cmpxchg8b = h_cmpxchg8b, cpuid = h_cpuid, rdtsc = h_rdtsc, rdmsr = h_rdmsr, wrmsr = h_wrmsr;
 const Handler cmpxchg[2][3] = {T3(h_cmpxchg, INREG), T3(h_cmpxchg, INMEM)}, xadd[2][3] = {T3(h_xadd, INREG), T3(h_xadd, INMEM)}, bswap = h_bswap;
 }  // namespace ops
 }  // namespace emu

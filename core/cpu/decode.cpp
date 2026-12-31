@@ -26,7 +26,7 @@ struct Decoder {
     uint8_t u8() {
         uint8_t b = 0;
         if (vector >= 0) return 0;
-        if (n >= 2 * kMaxLength || !c.fetch(start + uint32_t(n), b)) { fail(EX_GP); return 0; }
+        if (const int problem = n >= 2 * kMaxLength ? EX_GP : c.fetch(start + uint32_t(n), b); problem >= 0) { fail(problem); return 0; }
         n++;
         return b;
     }
@@ -279,13 +279,18 @@ void Decoder::one_byte(uint8_t op) {
         case 0xC8: in.imm = u16(); in.imm2 = u8() & 31; in.fn = ops::enter[os - 1]; return;
         case 0xC9: in.fn = ops::leave[os - 1]; return;
         case 0xCC: in.imm = EX_BP; in.fn = ops::int_n; ends = true; return;
-        case 0xCD: in.imm = u8(); in.fn = ops::int_n; ends = true; return;
+        case 0xCD: in.imm = u8(); in.aux = 1; in.fn = ops::int_n; ends = true; return;
         case 0xCE: in.imm = EX_OF; in.fn = ops::into; ends = true; return;
         case 0xD4: in.imm = u8(); in.fn = ops::aam; return;
         case 0xD5: in.imm = u8(); in.fn = ops::aad; return;
         case 0xD6: in.fn = ops::salc; return;
         case 0xD7: in.seg = uint8_t(data_seg(DS)); in.fn = ops::xlat; return;
-        case 0xD8 ... 0xDF: modrm(); in.fn = ops::esc[mem()]; return;
+        case 0xD8 ... 0xDF:
+            modrm();
+            in.imm = uint32_t(op & 7) << 8 | uint32_t(mod << 6 | reg << 3 | rm);
+            in.aux = uint8_t(os);
+            in.fn = c.model == Model::Pentium ? ops::fpu : ops::esc[mem()];
+            return;
         case 0xE0 ... 0xE3: { const uint32_t d = s8(); relative(d); in.fn = ops::loop[op & 3]; return; }
         case 0xE4: case 0xE5: in.imm = u8(); in.fn = ops::in_imm[size]; return;
         case 0xE6: case 0xE7: in.imm = u8(); in.fn = ops::out_imm[size]; ends = true; return;
@@ -313,7 +318,7 @@ void Decoder::one_byte(uint8_t op) {
         case 0xFC: in.fn = ops::cld; return;
         case 0xFD: in.fn = ops::std; return;
         case 0xFE: case 0xFF: group_ff(size); return;
-        case 0x63: if (!c.protected_mode()) fail(EX_UD); modrm(); in.fn = ops::not_built; ends = true; return;
+        case 0x63: if (!c.prot) return fail(EX_UD); modrm(); regs(1); in.fn = ops::arpl[mem()]; return;
         default: fail(EX_UD); return;
     }
 }
@@ -321,7 +326,7 @@ void Decoder::one_byte(uint8_t op) {
 void Decoder::two_byte(uint8_t op) {
     if (c.model != Model::I386) {
         switch (op) {
-            case 0x08: case 0x09: in.fn = ops::nop; return;  // INVD, WBINVD
+            case 0x08: case 0x09: in.fn = ops::cache; return;
             case 0xB0: case 0xB1: case 0xC0: case 0xC1: {
                 const int size = op & 1 ? os : 0;
                 modrm();
@@ -333,17 +338,25 @@ void Decoder::two_byte(uint8_t op) {
             case 0xC8 ... 0xCF: in.rm = slot(op & 7, 2); in.fn = ops::bswap; return;
         }
     }
+    if (c.model == Model::Pentium) {
+        switch (op) {
+            case 0x30: in.fn = ops::wrmsr; ends = true; return;
+            case 0x31: in.fn = ops::rdtsc; ends = true; return;
+            case 0x32: in.fn = ops::rdmsr; ends = true; return;
+            case 0xA2: in.fn = ops::cpuid; return;
+            case 0xC7: modrm(); need_mem(); if (reg != 1) fail(EX_UD); in.fn = ops::cmpxchg8b; lock_ok = true; return;
+        }
+    }
     switch (op) {
         case 0x00:
         case 0x02: case 0x03:
-            if (!c.protected_mode()) return fail(EX_UD);
+            if (!c.prot) return fail(EX_UD);
             modrm();
-            regs(1);
+            regs(op ? os : 1);
             in.aux = uint8_t(reg);
             if (op == 0 && reg < 4) { in.fn = ops::task_reg[mem()]; return; }
             if (op == 0 && reg > 5) return fail(EX_UD);
-            in.fn = ops::not_built;
-            ends = true;
+            in.fn = op == 0 ? ops::verify[reg & 1][mem()] : ops::look[op & 1][mem()][os - 1];
             return;
         case 0x01:
             modrm();
@@ -351,9 +364,9 @@ void Decoder::two_byte(uint8_t op) {
             switch (reg) {
                 case 0: case 1: need_mem(); in.fn = ops::store_table[reg][os - 1]; return;
                 case 2: case 3: need_mem(); in.fn = ops::load_table[reg & 1][os - 1]; return;
-                case 4: in.fn = ops::smsw[mem()]; return;
+                case 4: regs(os); in.fn = ops::smsw[mem()][os - 1]; return;
                 case 6: in.fn = ops::lmsw[mem()]; ends = true; return;
-                case 7: need_mem(); if (c.model == Model::I386) fail(EX_UD); in.fn = ops::nop; return;  // INVLPG
+                case 7: need_mem(); if (c.model == Model::I386) fail(EX_UD); in.fn = ops::invlpg; ends = true; return;
                 default: fail(EX_UD); return;
             }
         case 0x06: in.fn = ops::clts; return;
@@ -362,8 +375,8 @@ void Decoder::two_byte(uint8_t op) {
             regs(2);
             in.aux = uint8_t(reg);
             in.imm2 = op & 4 ? 2 : op & 1;
-            if (in.imm2 == 0 && reg != 0 && reg != 2 && reg != 3) fail(EX_UD);
-            if (in.imm2 == 2 && reg < 6) fail(EX_UD);
+            if (in.imm2 == 0 && reg != 0 && reg != 2 && reg != 3 && !(reg == 4 && c.model == Model::Pentium)) fail(EX_UD);
+            if (in.imm2 == 2 && (reg < (c.model == Model::I386 ? 6 : 3) || c.model == Model::Pentium)) fail(EX_UD);
             in.fn = op & 2 ? ops::mov_to_ctl : ops::mov_from_ctl;
             ends = op & 2;
             return;

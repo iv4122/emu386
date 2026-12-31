@@ -35,6 +35,8 @@ class Machine : public Bus {
 public:
     explicit Machine(MachineConfig config);
 
+    static constexpr uint64_t kTscPicoseconds = 5000;  // the processor claims 200 MHz
+
     void run_for(uint64_t ns);  // guest time
     void request_reset() { reset_wanted_ = true; cpu.stop(); }
     // Not null: the guest needs something that is not built yet, and the machine has stopped.
@@ -70,10 +72,12 @@ public:
 private:
     struct SystemCpu : Cpu {
         Machine& m;
-        SystemCpu(Machine& machine) : Cpu(machine, Model::I486), m(machine) {}
+        SystemCpu(Machine& machine) : Cpu(machine, Model::Pentium), m(machine) {}
         int irq_ack() override { return m.pic.ack(); }
+        uint64_t tsc() override { return m.clock.now_ps() / kTscPicoseconds; }
+        void coprocessor_error() override { m.pic.set(13, true); }
     };
-    struct Misc : IoDevice {  // POST code, port 92h and the BIOS log
+    struct Misc : IoDevice {  // POST code, port 92h, coprocessor error, and the BIOS log
         Machine& m;
         uint8_t port92 = 0, post = 0;
         explicit Misc(Machine& machine) : m(machine) {}

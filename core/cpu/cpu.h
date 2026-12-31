@@ -7,6 +7,7 @@
 // (Exceptions, copied from the real chip: POPA, and the flags of AAM 0.)
 // Memory access functions do not return on a fault, they jump back to run().
 #pragma once
+#include <algorithm>
 #include <csetjmp>
 #include <cstdint>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "../bus.h"
+#include "fpu.h"
 
 #if !defined(__clang__)
 #error "The CPU core needs clang (guaranteed tail calls)."
@@ -34,14 +36,17 @@ enum Seg : uint8_t { ES, CS, SS, DS, FS, GS, SEG_COUNT };
 enum : uint32_t {
     F_CF = 1u << 0, F_PF = 1u << 2, F_AF = 1u << 4, F_ZF = 1u << 6, F_SF = 1u << 7, F_TF = 1u << 8, F_IF = 1u << 9,
     F_DF = 1u << 10, F_OF = 1u << 11, F_IOPL = 3u << 12, F_NT = 1u << 14, F_RF = 1u << 16, F_VM = 1u << 17, F_AC = 1u << 18,
+    F_ID = 1u << 21,
     F_ARITH = F_CF | F_PF | F_AF | F_ZF | F_SF | F_OF,
 };
 enum : uint32_t { CR0_PE = 1, CR0_MP = 2, CR0_EM = 4, CR0_TS = 8, CR0_ET = 16, CR0_NE = 32, CR0_WP = 1u << 16, CR0_AM = 1u << 18, CR0_NW = 1u << 29, CR0_CD = 1u << 30, CR0_PG = 1u << 31 };
+enum : uint32_t { CR4_TSD = 4, CR4_DE = 8, CR4_PSE = 16, CR4_MCE = 64 };
 enum Vector : uint8_t {
-    EX_DE = 0, EX_DB = 1, EX_BP = 3, EX_OF = 4, EX_BR = 5, EX_UD = 6, EX_NM = 7, EX_DF = 8, EX_TS = 10, EX_NP = 11, EX_SS = 12, EX_GP = 13, EX_PF = 14,
+    EX_DE = 0, EX_DB = 1, EX_BP = 3, EX_OF = 4, EX_BR = 5, EX_UD = 6, EX_NM = 7, EX_DF = 8, EX_TS = 10, EX_NP = 11, EX_SS = 12, EX_GP = 13, EX_PF = 14, EX_MF = 16, EX_AC = 17,
 };
 
-enum class Model : uint8_t { I386, I486, Pentium };  // Pentium is filled in by M4
+// I386: 386DX without coprocessor. I486: 486SX, also without. Pentium: 200 MHz without MMX, coprocessor included.
+enum class Model : uint8_t { I386, I486, Pentium };
 
 struct Segment {
     // Bits of `access`, taken from a segment descriptor
@@ -101,7 +106,7 @@ struct Insn {
     Handler fn;
     uint32_t disp, imm;
     uint32_t amask;                    // 0xFFFF or 0xFFFFFFFF: address size
-    uint16_t imm2;                     // selector of a far pointer, or nesting level of ENTER
+    uint16_t imm2;                     // selector of a far pointer, nesting level of ENTER, or error code of a page fault
     uint16_t off;                      // position of this instruction in its block
     uint8_t base, index, scale, seg;   // memory operand. base and index are byte offsets into Cpu::r
     uint8_t reg, rm;                   // register operands, as byte offsets into Cpu::r
@@ -126,6 +131,8 @@ struct Tlb {
     static constexpr uint32_t kEmpty = 0x800;  // cannot match: only bits 0-1 and 12-31 of an address are compared
 };
 
+struct TlbSet { static constexpr uint32_t kSize = 256; Tlb read[kSize], write[kSize]; };
+
 struct Cpu {
     // --- registers
     alignas(64) uint32_t r[9] = {};
@@ -138,17 +145,20 @@ struct Cpu {
     uint32_t code_page = 1, code_phys = 0;  // linear and physical address of the current code page
     uint32_t code_tag = 0;
     Block* block = nullptr;
+    TlbSet* tlb = nullptr;               // the one for the current privilege
     Segment seg[SEG_COUNT];
     uint32_t cs_limit = 0xFFFF;
-    uint32_t cr0 = CR0_ET, cr2 = 0, cr3 = 0;
-    uint32_t dr[8] = {0, 0, 0, 0, 0, 0, 0xFFFF0FF0, 0};
+    uint32_t cr0 = CR0_ET, cr2 = 0, cr3 = 0, cr4 = 0;
+    uint32_t dr[8] = {0, 0, 0, 0, 0, 0, 0xFFFF0FF0, 0x400};
     uint32_t tr[8] = {};
     TableReg gdtr, idtr{0, 0x3FF};
     TableReg ldtr, tss;                  // base and limit of the current ones
     uint16_t ldt_sel = 0, tss_sel = 0;
+    bool tss32 = true;                   // layout of the current task state segment
     uint32_t a20_mask = ~0u;             // clears address bit 20 while the A20 gate is shut
     Model model = Model::I386;
-    uint8_t cpl = 0;                     // current privilege level
+    uint8_t cpl = 0;                     // current privilege level. 3 in virtual 8086 mode
+    bool prot = false;                   // segments work the protected way: CR0.PE is on and this is not virtual 8086 mode
     bool big = false;                    // the code segment is 32-bit
     bool halted = false, shutdown = false;
     const char* missing = nullptr;       // set together with shutdown: the guest used something not built yet
@@ -158,14 +168,21 @@ struct Cpu {
     void set_irq(bool on) { irq_line = on; if (on) event = 1; }
 
     int last_vector = -1;    // for tests: the last exception or interrupt delivered
+    Fpu fpu;
+    uint32_t msr_tr12 = 0, msr_events = 0;  // Pentium test and performance registers: kept, but without effect
+    uint64_t tsc_offset = 0, counter[2] = {};
 
     explicit Cpu(Bus& bus, Model m = Model::I386);
     Cpu(const Cpu&) = delete;
     virtual ~Cpu() = default;
     virtual int irq_ack() { return -1; }
+    virtual uint64_t tsc() { return 0; }  // clock cycles since power-on
+    // The coprocessor has an error to report the old way, through an interrupt controller (CR0.NE off).
+    virtual void coprocessor_error() {}
     Bus& bus() { return bus_; }
 
     void reset();
+    uint32_t signature() const;          // family, model and stepping
     void state(StateIo& s);              // memory and decoded code are not part of it
     uint64_t run(int64_t instructions);  // returns the number executed; stops early on HLT
     uint64_t step();                     // the same for exactly one instruction (or one fault)
@@ -178,15 +195,35 @@ struct Cpu {
 
     uint32_t get_eflags() const { return eflags | f.get(); }
     void set_eflags(uint32_t value, uint32_t mask);
-    bool protected_mode() const { return cr0 & CR0_PE; }
-    void set_cr0(uint32_t value);
+    // What POPF and IRET may change at this privilege level, with an operand of 2 or 4 bytes.
+    uint32_t loadable_flags(uint32_t size) const {
+        uint32_t m = F_ARITH | F_TF | F_DF | F_NT;
+        if (cpl == 0) m |= F_IOPL;
+        if (cpl <= iopl()) m |= F_IF;
+        if (size == 4 && model != Model::I386) m |= F_AC;
+        if (size == 4 && model == Model::Pentium) m |= F_ID;
+        return m;
+    }
+    bool v86() const { return eflags & F_VM; }
+    uint8_t iopl() const { return eflags >> 12 & 3; }
+    // CLI, STI, port access and, in virtual 8086 mode, some more are only allowed with enough I/O privilege.
+    bool io_sensitive() const { return cr0 & CR0_PE && cpl > iopl(); }
+    void set_cr0(const Insn* i, uint32_t value);
+    void set_cr4(const Insn* i, uint32_t value);
+    void set_dr7(uint32_t value);
+    void update_mode();                  // after a change of cr0, cpl or the VM flag
+    void set_cpl(int level) { cpl = uint8_t(level); update_mode(); }
     void load_seg_real(int s, uint16_t sel);
     // --- protected mode (protect.cpp)
     void load_seg_protected(const Insn* i, int s, uint16_t sel);
-    void load_seg(const Insn* i, int s, uint16_t sel) { if (EMU_LIKELY(!protected_mode())) load_seg_real(s, sel); else load_seg_protected(i, s, sel); }
-    Descriptor code_target(const Insn* i, uint16_t sel, uint32_t target, bool returning);  // checks a far jump, faults if not allowed
-    void set_cs(const Descriptor& d, uint16_t sel, uint32_t target);
-    bool find_descriptor(uint16_t sel, Descriptor& d);
+    void load_seg(const Insn* i, int s, uint16_t sel) { if (!prot) load_seg_real(s, sel); else load_seg_protected(i, s, sel); }
+    void far_jump(const Insn* i, uint16_t sel, uint32_t target, uint32_t size, bool call);  // also through gates and to tasks
+    void far_return(const Insn* i, uint32_t size, uint32_t extra, bool interrupt);          // RETF and IRET
+    bool find_descriptor(const Insn* i, uint16_t sel, Descriptor& d);
+    // LAR LSL VERR VERW: may this selector be looked at?
+    enum Look { ACCESS, LIMIT, READ, WRITE };
+    bool look(const Insn* i, uint16_t sel, Look what, Descriptor& d);
+    void check_io(const Insn* i, uint16_t port, uint32_t size);  // the I/O permission map of the task
     void load_ldt(const Insn* i, uint16_t sel);
     void load_task(const Insn* i, uint16_t sel);
 
@@ -195,7 +232,7 @@ struct Cpu {
         const Segment& sg = seg[s];
         if (EMU_LIKELY(int64_t(off) + int64_t(sizeof(T) - 1) <= sg.rlimit)) {
             uint32_t la = sg.base + off;
-            const Tlb& t = rtlb[(la >> 12) & (kTlbSize - 1)];
+            const Tlb& t = tlb->read[(la >> 12) & (TlbSet::kSize - 1)];
             if (EMU_LIKELY(t.tag == (la & (0xFFFFF000u | (sizeof(T) - 1))))) {
                 T v;
                 std::memcpy(&v, reinterpret_cast<const void*>(la + t.addend), sizeof v);
@@ -213,17 +250,22 @@ struct Cpu {
         const Segment& sg = seg[s];
         if (EMU_LIKELY(int64_t(off) + int64_t(sizeof(T) - 1) <= sg.wlimit)) {
             uint32_t la = sg.base + off;
-            const Tlb& t = wtlb[(la >> 12) & (kTlbSize - 1)];
+            const Tlb& t = tlb->write[(la >> 12) & (TlbSet::kSize - 1)];
             if (EMU_LIKELY(t.tag == (la & (0xFFFFF000u | (sizeof(T) - 1))))) return reinterpret_cast<T*>(la + t.addend);
         }
         return nullptr;
     }
     void check_write(const Insn* i, int s, uint32_t off, uint32_t size);  // faults if a write there would fault
+    // Descriptors, task state and so on are always read with the rights of level 0.
+    uint32_t read_linear(const Insn* i, uint32_t la, uint32_t size);
+    void write_linear(const Insn* i, uint32_t la, uint32_t v, uint32_t size, bool user = false);
+    void flush_page(uint32_t la);        // INVLPG
 
     [[noreturn]] void fault(const Insn* i, int vector, uint32_t error = 0);
+    [[noreturn]] void page_fault(const Insn* i, uint32_t la, uint32_t error) { cr2 = la; fault(i, EX_PF, error); }
     [[noreturn]] void not_built(const char* what);  // stops the machine and says why
     // `i` is set for INT instructions only: a fault then belongs to that instruction. `error` is pushed if not negative.
-    void interrupt(int vector, uint32_t return_eip, const Insn* i = nullptr, int64_t error = -1);
+    void interrupt(int vector, uint32_t return_eip, const Insn* i = nullptr, int64_t error = -1, bool is_fault = false);
 
     // --- finding code
     static constexpr uint32_t kTableSize = 8192;
@@ -244,15 +286,21 @@ struct Cpu {
     const Insn* find_block();          // the same, but decodes the block if necessary
 
     // For decode.cpp and tests
-    bool fetch(uint32_t at_eip, uint8_t& out);
+    int fetch(uint32_t at_eip, uint8_t& out);  // -1, or the exception that prevents it. Page faults leave details in cr2 and error below
+    uint32_t fetch_address = 0, fetch_error = 0;
+    // --- coprocessor (fpu.cpp). False: an interrupt has to be handled before this instruction.
+    bool fpu_ready(const Insn* i);
+    bool fpu_execute(const Insn* i);
+
     // Decoded code depends on these, so they are part of its identity.
-    void update_tag() { code_tag = generation << 3 | uint32_t(protected_mode()) << 2 | uint32_t(single) << 1 | uint32_t(big); }
+    void update_tag() { code_tag = generation << 3 | uint32_t(prot) << 2 | uint32_t(single) << 1 | uint32_t(big); }
     bool log_writes = false;           // tests: send every write through the slow path and record it
     std::vector<uint32_t> write_log;
 
 private:
-    static constexpr uint32_t kTlbSize = 256;
-    Tlb rtlb[kTlbSize], wtlb[kTlbSize];
+    TlbSet tlbs_[2];                         // for levels 0 to 2, and for level 3
+    const uint8_t* code_host_ = nullptr;     // memory of the current code page, if it is not a device
+    uint32_t large_[32] = {};                // 4 MB areas whose pages came from one large page since the last flush
     Bus& bus_;
     std::jmp_buf jump_;
     const Insn* fault_insn_ = nullptr;
@@ -263,6 +311,8 @@ private:
     bool stop_ = false;
     bool single = false, stepping_ = false;  // blocks of one instruction: now / for the whole step() call
     bool interrupted_ = false;               // an interrupt was delivered since this was last cleared
+    bool watching_ = false;                  // debug registers are in use: one instruction at a time, no TLB
+    uint32_t watch_hits_ = 0;
     uint32_t generation = 0;
 
     // A page with decoded code has a map with one bit per byte: may this byte belong to a block?
@@ -279,10 +329,32 @@ private:
 
     EMU_NOINLINE uint32_t read_slow(const Insn* i, int s, uint32_t off, uint32_t size);
     EMU_NOINLINE void write_slow(const Insn* i, int s, uint32_t off, uint32_t v, uint32_t size);
-    bool allowed(int s, uint32_t off, uint32_t size, bool write) const;
-    uint32_t translate(uint32_t la) const { return la & a20_mask; }  // paging arrives in M4
-    uint32_t read_linear(uint32_t la, uint32_t size);
-    void interrupt_protected(int vector, uint32_t return_eip, const Insn* i, int64_t error);
+    static bool allowed(const Segment& sg, uint32_t off, uint32_t size, bool write);
+    // Physical address, or a page fault. walk() reports it in `error` instead.
+    uint32_t translate(const Insn* i, uint32_t la, bool write, bool user);
+    bool walk(uint32_t la, bool write, bool user, uint32_t& phys, uint32_t& error);
+    struct Place { uint32_t first, second, head; };  // physical addresses; the second one if it goes on in another page after `head` bytes
+    Place locate(const Insn* i, uint32_t la, uint32_t size, bool write, bool user);
+    Place operand(const Insn* i, int s, uint32_t off, uint32_t size, bool write);  // with all checks
+    uint32_t read_place(const Place& p, uint32_t size);
+    void write_place(const Insn* i, const Place& p, uint32_t v, uint32_t size);
+    void fill(Tlb (&set)[TlbSet::kSize], uint32_t la, uint32_t phys, bool write);
+    void watch(uint32_t la, uint32_t size, bool write);
+    uint32_t code_breakpoints(uint32_t la) const;
+    // protect.cpp
+    struct Stack;
+    enum class Switch { JUMP, CALL, INTERRUPT, RETURN };
+    void interrupt_protected(int vector, uint32_t return_eip, const Insn* i, int64_t error, bool is_fault);
+    void touch(const Insn* i, const Descriptor& d);  // sets the accessed bit in the table
+    Descriptor code_descriptor(const Insn* i, uint16_t sel, uint32_t external);
+    Descriptor stack_descriptor(const Insn* i, uint16_t sel, int level, int vector, uint32_t external);
+    void inner_stack(const Insn* i, int level, uint32_t external, Descriptor& d, uint16_t& sel, uint32_t& sp);
+    void set_cs(const Descriptor& d, uint16_t sel, int level, uint32_t target);
+    void set_ss(const Descriptor& d, uint16_t sel);
+    void enter_v86_segments(const uint16_t (&sel)[SEG_COUNT]);
+    void drop_segments();  // after a return to an outer level
+    void switch_task(const Insn* i, uint16_t sel, const Descriptor& d, Switch why, uint32_t return_eip, uint32_t external);
+    void switch_by_selector(const Insn* i, uint16_t sel, Switch why, uint32_t return_eip, uint32_t external);
     void phys_write(const Insn* i, uint32_t phys, uint32_t v, uint32_t size);
     uint32_t phys_read(uint32_t phys, uint32_t size);
     void invalidate(const Insn* i, uint32_t phys, uint32_t size);

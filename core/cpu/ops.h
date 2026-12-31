@@ -40,12 +40,14 @@ extern const Handler in_imm[3], in_dx[3], out_imm[3], out_dx[3];
 extern const Handler xlat, cbw[2], cwd[2], lahf, sahf, salc;
 extern const Handler daa, das, aaa, aas, aam, aad;
 extern const Handler clc, stc, cmc, cld, std, cli, sti;
-extern const Handler nop, hlt, wait, esc[2], clts;
+extern const Handler nop, hlt, wait, esc[2], clts, fpu;  // fpu: opcode (11 bits) in imm
 extern const Handler store_table[2][2], load_table[2][2];  // [IDT?][size - 1]
-extern const Handler smsw[2], lmsw[2];      // [place]
+extern const Handler smsw[2][2], lmsw[2];   // [place][size - 1], [place]
 extern const Handler mov_from_ctl, mov_to_ctl;             // imm2: 0 = CR, 1 = DR, 2 = TR; number in aux
 extern const Handler task_reg[2];           // SLDT STR LLDT LTR [place], number in aux
-extern const Handler not_built;             // stops the machine
+extern const Handler verify[2][2];          // VERR VERW [place]
+extern const Handler look[2][2][2], arpl[2];                // LAR LSL [place][size - 1]
+extern const Handler cache, invlpg, cmpxchg8b, cpuid, rdtsc, rdmsr, wrmsr;
 extern const Handler cmpxchg[2][3], xadd[2][3], bswap;     // [place][size]
 
 }  // namespace emu::ops

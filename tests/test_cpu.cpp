@@ -214,7 +214,7 @@ void directed() {
         EQUAL(m.word(0x10214), 0x0001);
         EQUAL(m.word(0x1021C), 0x9A01);
         EQUAL(m.r[EBX] & 0xFFFF, CR0_ET | CR0_TS);
-        EQUAL(m.r[EDX], CR0_ET | CR0_TS);
+        EQUAL(m.r[EDX], CR0_ET | CR0_TS | 0x400);             // one bit of DR7 is always on
         EQUAL(m.cr3, CR0_ET | CR0_TS);
     }
     {   // LMSW changes only the low four bits of CR0. TR6 and TR7 keep their value.
@@ -296,12 +296,6 @@ void models() {
         CHECK(m.halted);
         EQUAL(m.last_vector, exists ? -1 : EX_UD);
     }
-    // What belongs to M4 stops the machine with a message, not with wrong results.
-    Machine m(2u << 20, Model::I486);
-    m.put(0x10000, {0x66, 0xB8, 0x01, 0x00, 0x00, 0x80, 0x0F, 0x22, 0xC0, 0xF4});  // mov eax,80000001h / mov cr0,eax
-    m.start(0x1000, 0);
-    m.run(10);
-    CHECK(m.shutdown && m.missing && std::string(m.missing).find("paging") != std::string::npos);
 }
 
 // tests/pmode/pmode.asm prints the result of about 50 protected-mode cases. The expected text comes from Bochs.

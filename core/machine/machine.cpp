@@ -15,6 +15,7 @@ Machine::Machine(MachineConfig c)
     config.bios.resize((config.bios.size() + 0xFFFF) & ~size_t(0xFFFF), 0xFF);
     map_io(&misc, 0x80, 1);
     map_io(&misc, 0x92, 1);
+    map_io(&misc, 0xF0, 1);
     map_io(&misc, 0x402, 1);
     reset();
 }
@@ -131,7 +132,7 @@ void Machine::io_write(uint16_t port, uint32_t value, int size) {
 }
 
 uint32_t Machine::Misc::io_read(uint16_t port, int) {
-    return port == 0x92 ? port92 : port == 0x402 ? 0xE9 : post;
+    return port == 0x92 ? port92 : port == 0x402 ? 0xE9 : port == 0xF0 ? 0xFF : post;
 }
 
 void Machine::Misc::io_write(uint16_t port, uint32_t value, int) {
@@ -141,6 +142,9 @@ void Machine::Misc::io_write(uint16_t port, uint32_t value, int) {
         if (value & 1 && !(port92 & 1)) m.request_reset();
         port92 = uint8_t(value);
         m.set_a20(1, value & 2);
+    } else if (port == 0xF0) {  // the handler of interrupt 13 has seen the coprocessor error
+        m.pic.set(13, false);
+        m.cpu.fpu.ignore_error = true;
     } else {
         post = uint8_t(value);
     }
