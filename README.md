@@ -12,7 +12,7 @@ See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHON
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_sst386.sh   # once, 600 MB of CPU tests
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_freedos.sh  # once, 590 MB of FreeDOS media
 wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_freedos_image.sh   # once, after the first build: images/freedos
-wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh         # one to two minutes
+wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh         # about one minute
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh full    # every CPU test on every build
 ```
 It needs clang, lld, cmake, ninja, nasm, qemu-user, mtools, dosfstools and the ARM64 cross libraries.

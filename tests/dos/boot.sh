@@ -25,7 +25,7 @@ choose() {  # choose ORDER DRIVE_NAME: the same three drives, a different choice
 ten_boots() {  # each boot adds a line to a file, then switches off
     local last=10; [ "$mode" = quick ] && last=2
     for ((n = 1; n <= last; n++)); do
-        printf '%s\n' 'wait 90 C:\>' 'run 0.5' "type echo boot $n >> c:\\\\count.txt\\n" 'type cls\n' 'type find /c "boot" count.txt\n' 'run 2' 'text' 'type halt\n' 'off 20' |
+        printf '%s\n' 'wait 30 Load FreeDOS (normal)' 'key enter' 'wait 90 C:\>' 'run 0.5' "type echo boot $n >> c:\\\\count.txt\\n" 'type cls\n' 'type find /c "boot" count.txt\n' 'run 2' 'text' 'type halt\n' 'off 20' |
             $emu "$hd" --firmware "$src/firmware" --mips 25 --commands > "$work/boot$n.log" 2>&1 || { echo "FAIL  hard disk, boot $n"; cat "$work/boot$n.log"; return; }
         grep -A1 'COUNT.TXT$' "$work/boot$n.log" | grep -qx "|$n" || { echo "FAIL  hard disk, boot $n: wrong count"; cat "$work/boot$n.log"; return; }
     done

@@ -123,4 +123,4 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 **Known limits:** no JEMM before M4; a sudden power loss of the whole phone can damage the newest disk changes; mouse
 movement, disk DMA and a second hard disk are written but not tested yet.
 
-**M2 passed.**
+**M2 passed.** Commit `53bac2e`. The full test run (three builds) takes about one minute.
