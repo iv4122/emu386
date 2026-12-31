@@ -1,0 +1,78 @@
+diff --git a/vgasrc/stdvgaio.c b/vgasrc/stdvgaio.c
+index d8a5774..1ef5e44 100644
+--- a/vgasrc/stdvgaio.c
++++ b/vgasrc/stdvgaio.c
+@@ -106,14 +106,23 @@ stdvga_crtc_mask(u16 crtc_addr, u8 index, u8 off, u8 on)
+ }
+ 
+ 
++// emu386: monochrome modes such as 07h have this port at 3BAh. Without the
++// reset the write that switches the picture on got lost there.
++static void
++stdvga_actl_reset(void)
++{
++    inb(VGAREG_ACTL_RESET);
++    inb(VGAREG_MDA_WRITE_FEATURE_CTL);
++}
++
+ u8
+ stdvga_attr_read(u8 index)
+ {
+-    inb(VGAREG_ACTL_RESET);
++    stdvga_actl_reset();
+     u8 orig = inb(VGAREG_ACTL_ADDRESS);
+     outb(index, VGAREG_ACTL_ADDRESS);
+     u8 v = inb(VGAREG_ACTL_READ_DATA);
+-    inb(VGAREG_ACTL_RESET);
++    stdvga_actl_reset();
+     outb(orig, VGAREG_ACTL_ADDRESS);
+     return v;
+ }
+@@ -121,7 +130,7 @@ stdvga_attr_read(u8 index)
+ void
+ stdvga_attr_write(u8 index, u8 value)
+ {
+-    inb(VGAREG_ACTL_RESET);
++    stdvga_actl_reset();
+     u8 orig = inb(VGAREG_ACTL_ADDRESS);
+     outb(index, VGAREG_ACTL_ADDRESS);
+     outb(value, VGAREG_ACTL_WRITE_DATA);
+@@ -131,7 +140,7 @@ stdvga_attr_write(u8 index, u8 value)
+ void
+ stdvga_attr_mask(u8 index, u8 off, u8 on)
+ {
+-    inb(VGAREG_ACTL_RESET);
++    stdvga_actl_reset();
+     u8 orig = inb(VGAREG_ACTL_ADDRESS);
+     outb(index, VGAREG_ACTL_ADDRESS);
+     u8 v = inb(VGAREG_ACTL_READ_DATA);
+@@ -142,14 +151,14 @@ stdvga_attr_mask(u8 index, u8 off, u8 on)
+ u8
+ stdvga_attrindex_read(void)
+ {
+-    inb(VGAREG_ACTL_RESET);
++    stdvga_actl_reset();
+     return inb(VGAREG_ACTL_ADDRESS);
+ }
+ 
+ void
+ stdvga_attrindex_write(u8 value)
+ {
+-    inb(VGAREG_ACTL_RESET);
++    stdvga_actl_reset();
+     outb(value, VGAREG_ACTL_ADDRESS);
+ }
+ 
+diff --git a/vgasrc/vgabios.c b/vgasrc/vgabios.c
+index 44fb26c..5dcb792 100644
+--- a/vgasrc/vgabios.c
++++ b/vgasrc/vgabios.c
+@@ -175,7 +175,7 @@ write_teletype(struct cursorpos *pcp, struct carattr ca)
+     switch (ca.car) {
+     case 7:
+         //FIXME should beep
+-        break;
++        return; // emu386: no scrolling, the cursor can be hidden below the screen
+     case 8:
+         if (pcp->x > 0)
+             pcp->x--;

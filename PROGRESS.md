@@ -124,3 +124,39 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 movement, disk DMA and a second hard disk are written but not tested yet.
 
 **M2 passed.** Commit `3aa10ce`. The full test run (three builds) takes about one minute.
+
+## Iteration 6 - CheckIt, project on GitHub (2026-12-31)
+
+**Done**
+- The project is on GitHub as a public repository, `iv4122/emu386`. CD images, product keys, disk images and CheckIt
+  are not in it. Checked before the push: no keys, no private addresses.
+- New private image `freedos-checkit`: FreeDOS plus CheckIt 3.0, installed by its own installer from two 360 KB floppies.
+- The CheckIt check runs by itself: 15 sessions at the same time, 73 pictures, on the PC and on the phone.
+- The `emu386` program can move the mouse and hold a key down.
+- All CheckIt screens are saved, single and as contact sheets.
+
+**Findings: CheckIt found three bugs that my own tests had missed**
+- *CPU Interrupt Bug*: after `MOV SS` the processor must not stop for tracing before the next instruction. Ours did,
+  like the first 8088 chips. The tests from the real chip don't cover tracing across two instructions. Fixed, with a new test.
+- *Black screen in mode 07h*: SeaVGABIOS resets a VGA register at the colour address only, but monochrome modes have it
+  at another address. Fixed with a small patch in `firmware/`.
+- *Screen jumps up one line*: SeaVGABIOS scrolls after a beep if the cursor is hidden below the screen. Same patch.
+
+Also missing until now: a key that is held down did not repeat. The keyboard does that itself now, with the speed the guest asks for.
+
+**Results**
+
+| CheckIt 3.0 | Result |
+|---|---|
+| System found | 80486, 640 KB + 64 MB, VGA, 268 MB hard disk, 1.2 MB floppy, mouse: all correct |
+| Memory, processor, protected mode, DMA and interrupt controllers | passed |
+| Clock: time, date, alarm, elapsed time | passed |
+| Hard disk: controller, linear, butterfly and random reads | passed |
+| Floppy: random reads and writes | passed |
+| Video: memory, 8 pages, 5 text modes, 10 graphics modes, palettes, pure colours | passed, checked by eye |
+| Keyboard: keys, repeat, lights. Mouse: buttons, all four edges | passed |
+| Phone | all passed in 33 s, all 73 pictures identical to the PC |
+| Not tested | coprocessor (comes in M4), serial and parallel ports and joystick (not built) |
+
+CheckIt shows nonsense for the hard disk type in its CMOS table (-15229 cylinders). It looks the type up in a table that only
+old BIOSes had; the disk itself is found and tested correctly.

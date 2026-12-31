@@ -150,7 +150,8 @@ struct Cpu {
     bool big = false;                    // the code segment is 32-bit
     bool halted = false, shutdown = false;
     const char* missing = nullptr;       // set together with shutdown: the guest used something not built yet
-    bool inhibit = false;    // no interrupt before the next instruction (after STI, MOV SS)
+    enum Inhibit : uint8_t { NOTHING, INTERRUPTS, TRAPS };  // each one includes the ones before it
+    Inhibit inhibit = NOTHING;  // what must not come before the next instruction: after STI interrupts, after MOV SS also the trace trap
     bool irq_line = false;   // an interrupt controller wants attention; irq_ack() returns the vector
     void set_irq(bool on) { irq_line = on; if (on) event = 1; }
 

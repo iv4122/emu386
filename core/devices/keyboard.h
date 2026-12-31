@@ -13,6 +13,7 @@ public:
     void reset();
 
     // From the user. Keys are named by their scan code set 1 value, extended ones as 0xE0xx, Pause as 0xE11D.
+    // A key that is held down repeats by itself, as on a real keyboard.
     void key(uint16_t code, bool down);
     void mouse(int dx, int dy, int wheel, int buttons);  // dy grows upwards. Buttons: 1 left, 2 right, 4 middle
     bool typing() const { return !kbd_.empty(); }        // the guest has not fetched all key codes yet
@@ -30,8 +31,9 @@ private:
     void fill();          // moves the next waiting byte into the output buffer
     void update_irqs();
     void send_key(uint8_t set2, bool extended, bool down);
+    void repeat();
     Machine& m_;
-    Timer timer_;
+    Timer timer_, repeat_timer_;
 
     // Controller
     uint8_t mode_ = 0, output_port_ = 0, buffer_ = 0;
@@ -45,7 +47,8 @@ private:
     std::deque<uint8_t> kbd_;
     int kbd_command_ = -1;
     bool scanning_ = true;
-    uint8_t set_ = 2, leds_ = 0;
+    uint8_t set_ = 2, leds_ = 0, repeat_rate_ = 0x2B;
+    uint16_t held_ = 0;           // the key that repeats
 
     // Mouse
     std::deque<uint8_t> aux_;

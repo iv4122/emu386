@@ -34,7 +34,9 @@ Keyboard::Keyboard(Machine& m) : m_(m) {
     m.map_io(this, 0x60, 1);
     m.map_io(this, 0x64, 1);
     timer_.fire = [this] { fill(); };
+    repeat_timer_.fire = [this] { repeat(); };
     m.clock.add(timer_);
+    m.clock.add(repeat_timer_);
 }
 
 void Keyboard::reset() {
@@ -48,9 +50,12 @@ void Keyboard::reset() {
     scanning_ = true;
     set_ = 2;
     leds_ = 0;
+    repeat_rate_ = 0x2B;
+    held_ = 0;
     mouse_defaults();
     id_ = 0;
     m_.clock.cancel(timer_);
+    m_.clock.cancel(repeat_timer_);
     update_irqs();
 }
 
@@ -161,6 +166,7 @@ void Keyboard::keyboard_byte(uint8_t v) {
     if (v < 0xED && c >= 0) {
         kbd_.push_back(kAck);
         if (c == 0xED) leds_ = v & 7;
+        if (c == 0xF3) repeat_rate_ = v & 0x7F;
         if (c == 0xF0) {
             if (v == 0) kbd_.push_back(set_);
             else if (v <= 3) set_ = v;
@@ -173,8 +179,8 @@ void Keyboard::keyboard_byte(uint8_t v) {
         case 0xEE: kbd_.push_back(0xEE); break;
         case 0xF2: kbd_.insert(kbd_.end(), {kAck, 0xAB, 0x83}); break;
         case 0xF4: scanning_ = true; kbd_.push_back(kAck); break;
-        case 0xF5: case 0xF6: scanning_ = v == 0xF6; set_ = 2; leds_ = 0; kbd_.push_back(kAck); break;
-        case 0xFF: scanning_ = true; set_ = 2; leds_ = 0; kbd_.insert(kbd_.end(), {kAck, 0xAA}); break;
+        case 0xF5: case 0xF6: scanning_ = v == 0xF6; set_ = 2; leds_ = 0; repeat_rate_ = 0x2B; held_ = 0; kbd_.push_back(kAck); break;
+        case 0xFF: scanning_ = true; set_ = 2; leds_ = 0; repeat_rate_ = 0x2B; held_ = 0; kbd_.insert(kbd_.end(), {kAck, 0xAA}); break;
         case 0xFE: kbd_.push_back(buffer_); break;
         case 0xF7 ... 0xFD: kbd_.push_back(kAck); break;
         default: kbd_.push_back(0xFE); break;
@@ -193,6 +199,13 @@ void Keyboard::send_key(uint8_t code, bool extended, bool down) {
 }
 
 void Keyboard::key(uint16_t code, bool down) {
+    if (down && code != 0xE11D) {
+        held_ = code;
+        m_.clock.after(repeat_timer_, ((repeat_rate_ >> 5) + 1) * 250 * kMillisecond);
+    } else if (code == held_) {
+        held_ = 0;
+        m_.clock.cancel(repeat_timer_);
+    }
     if (!scanning_ || kbd_.size() > 64) return;
     if (code == 0xE11D) {  // Pause sends everything at once
         if (down && set_ != 1) kbd_.insert(kbd_.end(), {0xE1, 0x14, 0x77, 0xE1, 0xF0, 0x14, 0xF0, 0x77});
@@ -205,6 +218,13 @@ void Keyboard::key(uint16_t code, bool down) {
         send_key(to_set2(uint8_t(code)), code >> 8 == 0xE0, down);
     }
     if (!full_ && !Clock::armed(timer_)) m_.clock.after(timer_, kByteTime);
+}
+
+void Keyboard::repeat() {
+    if (!held_) return;
+    const uint16_t code = held_;
+    if (kbd_.empty()) key(code, true);  // not while the guest is still busy with the last one
+    m_.clock.after(repeat_timer_, ((8 + (repeat_rate_ & 7)) << (repeat_rate_ >> 3 & 3)) * 4170 * kMicrosecond);
 }
 
 // --- mouse

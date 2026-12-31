@@ -159,6 +159,29 @@ void directed() {
         EQUAL(m.r[EBX], 5);                             // inc, inc, inc, pushf, pop
         CHECK(m.r[EAX] & F_TF);
     }
+    {   // Tracing: no trap between MOV SS and the next instruction, so that programs can change SS and SP safely.
+        // STI delays interrupts only, not the trap. Early 8088 chips had this wrong, and test programs look for it.
+        Machine m;
+        m.handler(1, 0x1000, 0x100);
+        m.put(0x10000, {0x9D,                           // popf   sets TF
+                        0x8E, 0xD0,                     // mov ss,ax      no trap
+                        0xBC, 0x00, 0x70,               // mov sp,7000h   trap 1
+                        0xFB,                           // sti            trap 2
+                        0x50, 0x17,                     // push ax (3) / pop ss   no trap
+                        0x41,                           // inc cx         trap 4
+                        0xF4});
+        m.put(0x10100, {0x43,                           // inc bx
+                        0x55, 0x89, 0xE5, 0xD1, 0xE2, 0x03, 0x56, 0x02, 0x5D,  // push bp / mov bp,sp / shl dx,1 / add dx,[bp+2] / pop bp
+                        0xCF});                         // iret
+        m.start(0x1000, 0, 0x7FFE);
+        m.put(0x17FFE, {0x02, 0x01});
+        m.r[EAX] = 0x1000;
+        m.r[EDX] = 0;
+        for (int k = 0; k < 200 && m.eip != 10; k++) m.run(1);
+        EQUAL(m.eip, 10);
+        EQUAL(m.r[EBX], 4);
+        EQUAL(m.r[EDX] & 0xFFFF, ((6 * 2 + 7) * 2 + 8) * 2 + 10);  // the four places where a trap came
+    }
     {   // No room for the exception frame: the processor stops.
         Machine m;
         m.put(0x10000, {0x0F, 0x0B});

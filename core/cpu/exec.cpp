@@ -407,7 +407,7 @@ template <class T, bool Stack> H(h_pop_seg) {
     c.load_seg(i, i->aux, peek<u16>(c, i, 0));
     c.r[ESP] = sp;
     if (Stack) {
-        c.inhibit = true;
+        c.inhibit = Cpu::TRAPS;
         c.event = 1;
         END_BLOCK;
     }
@@ -479,7 +479,7 @@ template <int Place, class T> H(h_mov_rm_seg) {
 template <int Place, bool Stack> H(h_mov_seg) {
     c.load_seg(i, i->aux, operand<u16>(c, i, Place));
     if (Stack) {
-        c.inhibit = true;
+        c.inhibit = Cpu::TRAPS;
         c.event = 1;
         END_BLOCK;
     }
@@ -784,7 +784,7 @@ H(h_cli) { c.eflags &= ~F_IF; NEXT; }
 H(h_sti) {
     if (!(c.eflags & F_IF)) {
         c.eflags |= F_IF;
-        c.inhibit = true;
+        c.inhibit = Cpu::INTERRUPTS;
         c.event = 1;
     }
     END_BLOCK;

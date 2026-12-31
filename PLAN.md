@@ -75,7 +75,7 @@ These are cheap to design in now and expensive to add later.
 | Image | Made in | Contents |
 |---|---|---|
 | `freedos` | M2 | FreeDOS 1.4. Free software, so it can ship inside the app |
-| `freedos-checkit` | when you supply CheckIt | The `freedos` image plus the CheckIt diagnostic program, started with `checkit`. For your own use |
+| `freedos-checkit` | M3 (done) | The `freedos` image plus the CheckIt diagnostic program, started with `checkit`. For your own use |
 | `win98-test` | M5 | First working install, for development only. Replaced in M9 |
 | `win98-clean`, `win98-ready` | M9 | Windows 98 SE on the finished `win98` profile |
 | `win2000-clean`, `win2000-ready` | M12 | Windows 2000 Advanced Server SP4 (the CD provided) |
@@ -92,9 +92,11 @@ These are cheap to design in now and expensive to add later.
 
 ### CheckIt in the DOS image
 
-CheckIt by TouchStone was sold commercially, and I found no sign that it became free. So it follows the same rule as Windows: **you supply it** (the disk files or a floppy image, in `files/checkit/`), and it goes only into your own `freedos-checkit` image. The `freedos` image that ships with the app stays without it.
+CheckIt by TouchStone was sold commercially, and I found no sign that it became free. So it follows the same rule as Windows: **you supply it** (received: versions 2.1 and 3.0, in `files/`; the image uses 3.0), and it goes only into your own `freedos-checkit` image. The `freedos` image that ships with the app stays without it.
 
 **The CheckIt check:** it starts, shows the right processor, memory and drives, and its tests of memory, interrupt and DMA controllers, timers, clock, disks, video, keyboard and mouse find no error. This is also a good outside test of our PC hardware.
+
+**Passed 2026-12-31, on the PC and on the phone**, with the same pictures. It found three bugs that my own tests had missed, see [PROGRESS.md](PROGRESS.md). `tools/make_checkit_image.sh` makes the image, `tests/checkit/run.sh` and `tools/phone_checkit.sh` repeat the check. The coprocessor tests follow in M4, serial and parallel ports are not planned.
 
 ### CPU-Z in the Windows images
 
@@ -126,7 +128,7 @@ Not in scope: Windows Vista and later, other 64-bit systems, several guest CPUs,
 | App | Kotlin, thin UI over JNI | Only display, input, audio, files, USB permission and lifecycle |
 | CPU execution | Interpreter first, ARM64 JIT second | The interpreter stays as the correctness reference |
 | Chipset | i440FX + PIIX3 IDE/USB + PIIX4 power management | Supported by SeaBIOS, known to all three Windows versions |
-| BIOS | SeaBIOS + SeaVGABIOS, unmodified (LGPL) | ACPI tables are ours, passed in through its table loader |
+| BIOS | SeaBIOS, unmodified, and SeaVGABIOS with two small fixes in `firmware/vgabios.patch` (LGPL) | ACPI tables are ours, passed in through its table loader |
 | Disk image | Raw `.img` plus a small `machine.json` (system, profile, RAM, cards). Packed as one `.zip` for copying | Raw works with other tools. Zip shrinks the empty space, so a 4-10 GB disk copies as its real contents |
 | 2D video | Standard VGA, then Cirrus GD5446 | Drivers ship with Windows |
 | Network | NE2000-compatible PCI (RTL8029), through NAT, off by default | These Windows versions get no security updates |
@@ -330,7 +332,7 @@ This is a budget phone. A faster phone would mostly help XP and M15.
 | When | What |
 |---|---|
 | M0 | USB debugging enabled on the phone and a cable (adb sees no device now) |
-| any time | CheckIt for DOS, in `files/checkit/` |
+| received | CheckIt for DOS, in `files/` |
 | M5 | Windows 98 SE CD image and product key - **received** |
 | M10 | A USB OTG adapter and a USB mouse or gamepad. The phone's port is then busy, so we switch to wireless debugging |
 | M12 | Windows 2000 CD image and product key - **received** (Advanced Server). Optional: a Professional CD image, which is lighter |

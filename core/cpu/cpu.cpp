@@ -29,7 +29,8 @@ void Cpu::reset() {
     ldt_sel = tss_sel = 0;
     idtr = {0, 0x3FF};
     cpl = 0;
-    big = halted = shutdown = inhibit = delivering_ = single = stepping_ = false;
+    big = halted = shutdown = delivering_ = single = stepping_ = false;
+    inhibit = NOTHING;
     missing = nullptr;
     event = 0;
     flush_code();
@@ -376,13 +377,9 @@ uint64_t Cpu::run(int64_t instructions) {
                 break;
             }
             event = 0;
-            if (inhibit) {
-                inhibit = false;
-                if (!halted) exec_one();
-                event = 1;
-                continue;
-            }
-            if (irq_line && eflags & F_IF) {
+            const bool inhibited = inhibit != NOTHING;
+            inhibit = NOTHING;
+            if (!inhibited && irq_line && eflags & F_IF) {
                 if (int v = irq_ack(); v >= 0) interrupt(v, eip);
                 event = 1;
                 continue;
@@ -390,16 +387,21 @@ uint64_t Cpu::run(int64_t instructions) {
             if (eflags & F_TF && !halted) {
                 interrupted_ = false;
                 exec_one();
-                if (!interrupted_) {  // INT n switches tracing off for itself
+                if (!interrupted_ && inhibit != TRAPS) {  // INT n switches tracing off for itself
                     dr[6] |= 1u << 14;
                     interrupt(EX_DB, eip);
                 }
                 event = 1;
                 continue;
             }
+            if (inhibited && !halted) {
+                exec_one();
+                event = 1;
+                continue;
+            }
         }
         if (halted) break;
-        inhibit = false;
+        inhibit = NOTHING;
         dispatch(*this, nullptr);
     }
     return uint64_t(instructions - budget);

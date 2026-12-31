@@ -46,7 +46,8 @@ const char* const kCommands = R"(  run SECONDS            let guest time pass
   gone SECONDS TEXT      until TEXT is no longer on the screen
   type TEXT              \n is Enter, \t is Tab, \e is Esc, \\ is \
   off SECONDS            until the guest has switched itself off, fails after SECONDS of guest time
-  key NAME               for example enter, f8, down, ctrl+alt+delete
+  key NAME [SECONDS]     for example enter, f8, down, ctrl+alt+delete. Held down for SECONDS
+  mouse DX DY [BUTTONS]  move the mouse right and down. BUTTONS is held from now on: 1 left, 2 right, 4 middle
   text                   print the screen
   shot FILE.png          save a picture
   fda FILE, cd FILE      change the medium ("none" = empty)
@@ -89,8 +90,9 @@ struct Session {
         m().run_for(ns);
         host_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
     }
-    void press(const std::vector<uint16_t>& codes) {
+    void press(const std::vector<uint16_t>& codes, double seconds = 0) {
         for (uint16_t c : codes) m().keyboard.key(c, true);
+        run(uint64_t(seconds * 1e9));
         settle();
         for (auto it = codes.rbegin(); it != codes.rend(); ++it) m().keyboard.key(*it, false);
         settle();
@@ -180,6 +182,11 @@ bool run_command(Session& s, const std::string& line) {
         }
     } else if (verb == "key") {
         std::vector<uint16_t> codes;
+        double seconds = 0;
+        if (const size_t space = rest.find(' '); space != std::string::npos) {
+            seconds = std::atof(rest.c_str() + space);
+            rest.resize(space);
+        }
         for (size_t at = 0; at <= rest.size();) {
             const size_t plus = std::min(rest.find('+', at + 1), rest.size());
             const std::string name = rest.substr(at, plus - at);
@@ -190,7 +197,12 @@ bool run_command(Session& s, const std::string& line) {
             else { result(false, "unknown key " + name); return true; }
             at = plus + 1;
         }
-        s.press(codes);
+        s.press(codes, seconds);
+    } else if (verb == "mouse") {
+        int dx = 0, dy = 0, buttons = 0;
+        const int n = std::sscanf(rest.c_str(), "%d %d %d", &dx, &dy, &buttons);
+        if (n >= 2) s.m().keyboard.mouse(dx, -dy, 0, buttons);
+        result(n >= 2, rest);
     } else if (verb == "text") s.print_screen();
     else if (verb == "shot") {
         Frame f;

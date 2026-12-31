@@ -23,6 +23,13 @@ wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && ~/build/emu386/x64/emu
 ```
 Everything the guest changes is kept in `images/freedos/changes.emu`. `emu386 reset images/freedos` makes the system clean again.
 
+**CheckIt, a diagnostic program as an outside check** (needs your own copy of version 3.0 in `files/`):
+```
+wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_checkit_image.sh   # once: images/freedos-checkit
+wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tests/checkit/run.sh          # all its tests, 40 seconds
+tools/phone_checkit.sh FOLDER                                                 # the same on the phone, with pictures (Git Bash)
+```
+
 **Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `push`, `run`, `clean`.
 
 **Phone app** (Git Bash; JDK 17 is not on the PATH, so it is named here):
