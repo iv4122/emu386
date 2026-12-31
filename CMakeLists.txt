@@ -7,9 +7,24 @@ set(CMAKE_CXX_EXTENSIONS ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "Use clang: the CPU core needs guaranteed tail calls. See tools/test.sh.")
+endif()
 
-add_library(emucore STATIC core/probe_report.cpp core/bench/minicpu.cpp core/jit/jitmem_probe.cpp)
+option(EMU_CHECKED "Build with address and undefined-behaviour checks" OFF)
+if(EMU_CHECKED)
+  # Without the "function" check: it rejects calls into generated machine code.
+  add_compile_options(-O1 -g -fsanitize=address,undefined -fno-sanitize=function -fno-sanitize-recover=undefined)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_library(emucore STATIC
+  core/probe_report.cpp core/bench/minicpu.cpp core/bench/corebench.cpp core/jit/jitmem_probe.cpp
+  core/cpu/cpu.cpp core/cpu/decode.cpp core/cpu/exec.cpp)
 target_include_directories(emucore PUBLIC core)
+if(EMU_CHECKED)  # the M0 measuring tool takes minutes to compile with checks
+  set_source_files_properties(core/bench/minicpu.cpp PROPERTIES COMPILE_OPTIONS -fno-sanitize=all)
+endif()
 target_compile_options(emucore PRIVATE -Wall -Wextra)
 
 if(ANDROID)
@@ -17,9 +32,21 @@ if(ANDROID)
   target_link_libraries(emu386 PRIVATE emucore android log)
 else()
   enable_testing()
+  find_package(Threads REQUIRED)
+  set(RANDOM_PROGRAMS 1500 CACHE STRING "How many random programs test_cpu runs")
+  set(SST386_DIR "$ENV{HOME}/ext/sst386" CACHE PATH "The SingleStepTests/80386 suite, see tools/get_sst386.sh")
+  set(SST386_EVERY 1 CACHE STRING "Run every n-th single-step test")
+
   add_executable(test_m0 tests/test_m0.cpp)
-  target_link_libraries(test_m0 PRIVATE emucore)
+  add_executable(test_cpu tests/test_cpu.cpp)
+  add_executable(run_sst386 tests/sst386/run_sst386.cpp)
+  foreach(t test_m0 test_cpu run_sst386)
+    target_link_libraries(${t} PRIVATE emucore Threads::Threads)
+    target_compile_options(${t} PRIVATE -Wall -Wextra)
+  endforeach()
   add_test(NAME m0 COMMAND test_m0)
+  add_test(NAME cpu COMMAND test_cpu ${RANDOM_PROGRAMS})
+  add_test(NAME sst386 COMMAND run_sst386 ${SST386_DIR} -n ${SST386_EVERY} -v 1)
 endif()
 
 add_executable(m0probe host/desktop/m0probe.cpp)

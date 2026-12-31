@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 passed 2026-12-31. M1 in progress. Version 6, 2026-12-31.
+**Status:** M0 and M1 passed 2026-12-31. M2 is next. Version 7, 2026-12-31.
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -222,6 +222,23 @@ Each one ends with a pass/fail check. The next does not start until it passes, u
 
 If no JIT memory method works, Stage A continues on the interpreter, and **Stages C and D are dropped**: they are not realistic without a JIT.
 
+### M1 results
+Passed on 2026-12-31. The core is in `core/cpu` (about 1,950 lines, less than the 5k estimated).
+
+| Check | Result |
+|---|---|
+| Single-step tests recorded on a real 386EX, 941 files | **1,758,699 of 1,758,699 passed** on x86-64, on ARM64 (qemu) and in a build with memory checks. 1 test is revoked by its authors |
+| Exceptions to list by name | **None** |
+| Random programs, run in decoded blocks and again one instruction at a time | 1,500 programs, 6.8 million instructions, same result. They include code that overwrites itself, faults, tracing and interrupts |
+| Direct tests | Self-modifying code, code across a page border, STI/HLT, MOV SS, interrupted REP, tracing, double fault, shutdown, system instructions |
+| Speed on the PC, same program as in M0 | 430 million instructions/s; the M0 model reaches 365 in the same run |
+| Speed on the phone | Not measured yet |
+
+- The tests skip the flags that Intel calls undefined, using the masks that come with the suite. The core does not copy those flags from the real chip.
+- The suite has no tests for LGDT, LIDT, SGDT, SIDT, SMSW, LMSW and MOV to/from CR, DR and TR. Our own direct tests cover these.
+- The core needs clang, because each instruction ends in a guaranteed tail call. The Android NDK uses clang anyway.
+- The benchmark is one small loop. Windows will run slower, so the estimate of 50-100 for M6 stays.
+
 ## 7. Speed targets
 
 | Stage | Guest speed on the phone *(estimate)* | What to expect |
@@ -241,7 +258,7 @@ This is a budget phone. A faster phone would mostly help XP and M15.
 
 | Level | What | Notes |
 |---|---|---|
-| Instructions | SingleStepTests/80386, captured from a real 386EX | Its README says only the real-mode set exists so far. Downloaded, not redistributed (no clear license) |
+| Instructions | SingleStepTests/80386, captured from a real 386EX | Its README says only the real-mode set exists so far. Test data in the public domain; downloaded with `tools/get_sst386.sh` because it is 600 MB |
 | Protected mode | test386.asm (GPL-3) | Run as a separate ROM image, not linked in |
 | Ring-3 code, x87, MMX, SSE | Random 32-bit code run natively on this PC's i7 and compared | A real CPU as the reference, including 80-bit results |
 | System behavior | Trace comparison against Bochs | Faults, task switches, V86 |

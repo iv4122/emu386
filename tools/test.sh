@@ -1,21 +1,27 @@
 #!/bin/sh
-# Builds and tests the core for this PC and for ARM64, both at the same time.
-# From Windows: wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh
+# Builds and tests the core three ways at the same time: for this PC, for ARM64 (under qemu),
+# and with memory checks. The slower two run a part of the single-step tests; "full" runs all of them everywhere.
+# From Windows: wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh [full]
 # Build files go to the Linux home folder because /mnt/c is slow.
 src=$(cd "$(dirname "$0")/.." && pwd)
 out=${EMU386_BUILD:-$HOME/build/emu386}
+part=20; programs=100
+[ "$1" = full ] && part=1
+[ -d "${SST386_DIR:=$HOME/ext/sst386}" ] || { echo "Run tools/get_sst386.sh first."; exit 1; }
 mkdir -p "$out"
 one() {
     name=$1; shift
-    { cmake -S "$src" -B "$out/$name" -G Ninja "$@" && cmake --build "$out/$name" && ctest --test-dir "$out/$name" --output-on-failure; } > "$out/$name.log" 2>&1
+    { cmake -S "$src" -B "$out/$name" -G Ninja -DSST386_DIR="$SST386_DIR" "$@" && cmake --build "$out/$name" && ctest --test-dir "$out/$name" -j 3 -V; } > "$out/$name.log" 2>&1
 }
-one x64 & a=$!
-one arm64 -DCMAKE_TOOLCHAIN_FILE="$src/tools/aarch64-linux.cmake" & b=$!
+one x64 -DCMAKE_CXX_COMPILER=clang++ & a=$!
+one arm64 -DCMAKE_TOOLCHAIN_FILE="$src/tools/aarch64-linux.cmake" -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs & b=$!
+one checked -DCMAKE_CXX_COMPILER=clang++ -DEMU_CHECKED=ON -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs & c=$!
 rc=0
 wait $a || rc=1
 wait $b || rc=1
-for n in x64 arm64; do
+wait $c || rc=1
+for n in x64 arm64 checked; do
     echo "== $n"
-    grep -E 'warning:|error:|FAILED|FAIL |[0-9]+% tests' "$out/$n.log" || tail -20 "$out/$n.log"
+    grep -E 'warning:|error:|ERROR|FAIL|random programs|[0-9]+ files|tests passed' "$out/$n.log" || tail -20 "$out/$n.log"
 done
 exit $rc

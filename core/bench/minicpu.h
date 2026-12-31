@@ -27,4 +27,11 @@ Result run_rounds(Mode mode, uint32_t rounds);
 // Repeats the guest program until about `seconds` have passed.
 Result run_for(Mode mode, double seconds);
 
+// The answer the guest program must give, worked out in plain C++.
+uint32_t expected(uint32_t rounds);
+
+// The same program on the real CPU core (core/cpu). It runs as 16-bit code with size prefixes.
+Result run_core_rounds(uint32_t rounds);
+Result run_core_for(double seconds);
+
 }  // namespace emu::bench

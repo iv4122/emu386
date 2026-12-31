@@ -264,6 +264,10 @@ struct Cpu {
     }
 };
 
+double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+}  // namespace
+
 // The guest program written in plain C++, to check that the interpreter got it right.
 uint32_t expected(uint32_t rounds) {
     uint32_t src[1024], x = 0x12345678, eax = 0;
@@ -279,10 +283,6 @@ uint32_t expected(uint32_t rounds) {
         }
     return eax;
 }
-
-double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-
-}  // namespace
 
 Result run_rounds(Mode mode, uint32_t rounds) {
     auto cpu = std::make_unique<Cpu>();

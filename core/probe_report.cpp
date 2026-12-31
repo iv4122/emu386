@@ -116,6 +116,9 @@ std::string bench_json(double seconds) {
         ok = ok && r.ok;
         o << "\"" << m.key << "\":" << r.mips() << ",";
     }
+    const auto real = bench::run_core_for(seconds);
+    ok = ok && real.ok;
+    o << "\"cpu_core\":" << real.mips() << ",";
     o << "\"core\":" << sched_getcpu() << ",\"ok\":" << (ok ? "true" : "false") << "}";
     return o.str();
 }

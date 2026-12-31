@@ -1,0 +1,357 @@
+// Tests of how the CPU runs code: decoded blocks, self-modifying code, interrupts, tracing.
+// What single instructions do is checked by tests/sst386.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <initializer_list>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "bench/minicpu.h"
+#include "cpu/cpu.h"
+
+using namespace emu;
+
+namespace {
+
+int failures = 0;
+#define CHECK(x) do { if (!(x)) { failures++; std::printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
+#define EQUAL(a, b) do { const long long a_ = (long long)(a), b_ = (long long)(b); if (a_ != b_) { failures++; std::printf("FAIL line %d: %s = %llx, want %llx\n", __LINE__, #a, a_, b_); } } while (0)
+
+struct TestBus : Bus {
+    using Bus::Bus;
+    std::function<uint32_t(uint16_t)> on_read;
+    uint32_t io_read(uint16_t port, int size) override { return on_read ? on_read(port) : Bus::io_read(port, size); }
+};
+
+struct Machine : TestBus, Cpu {
+    int vector = 0x20, acks = 0;
+    explicit Machine(uint32_t ram = 2u << 20) : TestBus(ram), Cpu(static_cast<Bus&>(*this)) {}
+    int irq_ack() override { acks++; irq_line = false; return vector; }
+
+    void put(uint32_t at, std::initializer_list<int> bytes) { for (int b : bytes) ram()[at++] = uint8_t(b); }
+    uint16_t word(uint32_t at) { return uint16_t(ram()[at] | ram()[at + 1] << 8); }
+    void handler(int v, uint16_t seg_, uint16_t off) { put(uint32_t(v) * 4, {off & 0xFF, off >> 8, seg_ & 0xFF, seg_ >> 8}); }
+    void start(uint16_t cs, uint16_t ip, uint16_t sp = 0x8000) {
+        for (int s = 0; s < SEG_COUNT; s++) load_seg_real(s, cs);
+        eip = ip;
+        r[ESP] = sp;
+    }
+};
+
+// Code at 1000:0000 in all of these; address 10000h.
+void directed() {
+    {   // An instruction changes the next one, which is already decoded.
+        Machine m;
+        m.put(0x10000, {0xC6, 0x06, 0x06, 0x00, 0x42,   // mov byte [6],42h   changes the operand of the next line
+                        0xB0, 0x11,                     // mov al,11h
+                        0xF4});
+        m.start(0x1000, 0);
+        EQUAL(m.run(100), 3);
+        EQUAL(m.r[EAX] & 0xFF, 0x42);
+        CHECK(m.halted);
+    }
+    {   // A loop patches a routine it has already called.
+        Machine m;
+        m.put(0x10000, {0xB9, 0x05, 0x00,               // mov cx,5
+                        0xE8, 0x0A, 0x00,               // l: call 10h
+                        0xFE, 0x06, 0x11, 0x00,         // inc byte [11h]
+                        0xE2, 0xF7,                     // loop l
+                        0xF4});
+        m.put(0x10010, {0x04, 0x01, 0xC3});             // add al,1 / ret
+        m.start(0x1000, 0);
+        m.run(1000);
+        CHECK(m.halted);
+        EQUAL(m.r[EAX] & 0xFF, 1 + 2 + 3 + 4 + 5);
+    }
+    {   // An instruction lies across a page border and its second half changes.
+        Machine m;
+        m.put(0x10FFE, {0xB8, 0x34, 0x12, 0xC3});       // mov ax,1234h / ret
+        m.put(0x10000, {0xE8, 0xFB, 0x0F,               // call 0FFEh
+                        0x89, 0xC3,                     // mov bx,ax
+                        0xC6, 0x06, 0x00, 0x10, 0x99,   // mov byte [1000h],99h
+                        0xE8, 0xF1, 0x0F,               // call 0FFEh
+                        0xF4});
+        m.start(0x1000, 0);
+        m.run(100);
+        CHECK(m.halted);
+        EQUAL(m.r[EBX] & 0xFFFF, 0x1234);
+        EQUAL(m.r[EAX] & 0xFFFF, 0x9934);
+    }
+    {   // HLT waits for an interrupt and goes on after it. STI delays the interrupt by one instruction.
+        Machine m;
+        m.handler(0x20, 0x1000, 0x100);
+        m.put(0x10000, {0xFB, 0xF4, 0x43, 0xF4});       // sti / hlt / inc bx / hlt
+        m.put(0x10100, {0x40, 0xCF});                   // inc ax / iret
+        m.start(0x1000, 0);
+        m.set_irq(true);
+        m.run(1);
+        EQUAL(m.acks, 0);
+        m.run(100);
+        CHECK(m.halted);
+        EQUAL(m.acks, 1);
+        EQUAL(m.r[EAX], 1);
+        EQUAL(m.r[EBX], 1);
+        EQUAL(m.eip, 4);
+        CHECK(m.eflags & F_IF);
+    }
+    {   // No interrupt between MOV SS and the next instruction.
+        Machine m;
+        m.handler(0x20, 0x1000, 0x100);
+        m.put(0x10000, {0x8E, 0xD0,                     // mov ss,ax
+                        0xBC, 0x00, 0x40,               // mov sp,4000h
+                        0xF4});
+        m.put(0x10100, {0xF4});
+        m.start(0x1000, 0);
+        m.r[EAX] = 0x1800;
+        m.eflags |= F_IF;
+        m.run(1);
+        m.set_irq(true);
+        m.run(100);
+        EQUAL(m.acks, 1);
+        EQUAL(m.seg[SS].sel, 0x1800);
+        EQUAL(m.r[ESP], 0x3FFA);
+        EQUAL(m.word(0x18000 + 0x3FFA), 5);             // it came right after MOV SP
+    }
+    {   // An interrupt stops REP INSB after 10 bytes; the instruction then finishes.
+        Machine m;
+        int reads = 0;
+        m.on_read = [&](uint16_t) { if (++reads == 10) m.set_irq(true); return uint32_t(reads); };
+        m.handler(0x20, 0x1000, 0x100);
+        m.put(0x10000, {0xF3, 0x6C, 0xF4});             // rep insb / hlt
+        m.put(0x10100, {0x89, 0xCB, 0xCF});             // mov bx,cx / iret
+        m.start(0x1000, 0);
+        m.r[ECX] = 25;
+        m.r[EDI] = 0x200;
+        m.eflags |= F_IF;
+        m.run(1000);
+        CHECK(m.halted);
+        EQUAL(m.acks, 1);
+        EQUAL(m.r[EBX], 15);
+        EQUAL(m.r[ECX], 0);
+        EQUAL(reads, 25);
+        for (int k = 0; k < 25; k++) EQUAL(m.ram()[size_t(0x10200 + k)], k + 1);
+    }
+    {   // Tracing: one trap after every instruction, none for INT itself, and the handler runs untraced.
+        Machine m;
+        m.handler(1, 0x1000, 0x100);
+        m.handler(0x30, 0x1000, 0x110);
+        m.put(0x10000, {0x9D,                           // popf   sets TF
+                        0x41, 0x41,                     // inc cx (twice)
+                        0xCD, 0x30,                     // int 30h
+                        0x41, 0x9C, 0x58,               // inc cx / pushf / pop ax
+                        0xF4});
+        m.put(0x10100, {0x43, 0xCF});                   // inc bx / iret
+        m.put(0x10110, {0x42, 0xCF});                   // inc dx / iret
+        m.start(0x1000, 0, 0x7FFE);
+        m.put(0x17FFE, {0x02, 0x01});
+        m.r[EDX] = 0;
+        for (int k = 0; k < 100 && m.eip != 8; k++) m.run(1);
+        EQUAL(m.eip, 8);
+        EQUAL(m.r[ECX], 3);
+        EQUAL(m.r[EDX], 1);
+        EQUAL(m.r[EBX], 5);                             // inc, inc, inc, pushf, pop
+        CHECK(m.r[EAX] & F_TF);
+    }
+    {   // No room for the exception frame: the processor stops.
+        Machine m;
+        m.put(0x10000, {0x0F, 0x0B});
+        m.start(0x1000, 0, 1);
+        m.run(100);
+        CHECK(m.shutdown && m.halted);
+    }
+    {   // System instructions, which the single-step suite leaves out.
+        Machine m;
+        m.put(0x10000, {0x0F, 0x01, 0x16, 0x00, 0x02,         // lgdt [200h]          24-bit base
+                        0x66, 0x0F, 0x01, 0x1E, 0x00, 0x02,   // lidt [200h] (32-bit) 32-bit base
+                        0x0F, 0x01, 0x06, 0x10, 0x02,         // sgdt [210h]
+                        0x0F, 0x01, 0x0E, 0x18, 0x02,         // sidt [218h]
+                        0x0F, 0x01, 0xE3,                     // smsw bx
+                        0x0F, 0x20, 0xC1,                     // mov ecx,cr0
+                        0x0F, 0x23, 0xF9,                     // mov dr7,ecx
+                        0x0F, 0x21, 0xFA,                     // mov edx,dr7
+                        0x0F, 0x22, 0xD9,                     // mov cr3,ecx
+                        0xF4});
+        m.put(0x10200, {0x34, 0x12, 0x78, 0x56, 0x01, 0x9A}); // limit 1234h, base 9A015678h
+        m.start(0x1000, 0);
+        m.cr0 = CR0_ET | CR0_TS;
+        m.run(100);
+        CHECK(m.halted);
+        EQUAL(m.last_vector, -1);
+        EQUAL(m.gdtr.base, 0x015678);
+        EQUAL(m.gdtr.limit, 0x1234);
+        EQUAL(m.idtr.base, 0x9A015678);
+        EQUAL(m.word(0x10210), 0x1234);
+        EQUAL(m.word(0x10214), 0x0001);
+        EQUAL(m.word(0x1021C), 0x9A01);
+        EQUAL(m.r[EBX] & 0xFFFF, CR0_ET | CR0_TS);
+        EQUAL(m.r[EDX], CR0_ET | CR0_TS);
+        EQUAL(m.cr3, CR0_ET | CR0_TS);
+    }
+    {   // LMSW changes only the low four bits of CR0. TR6 and TR7 keep their value.
+        Machine m;
+        m.put(0x10000, {0x0F, 0x01, 0xF0,                     // lmsw ax
+                        0x0F, 0x26, 0xF3,                     // mov tr6,ebx
+                        0x0F, 0x24, 0xF1,                     // mov ecx,tr6
+                        0xF4});
+        m.start(0x1000, 0);
+        m.cr0 = CR0_ET | CR0_TS;
+        m.r[EAX] = 0xFFF6;                                    // MP and EM on, TS off
+        m.r[EBX] = 0x12345678;
+        m.run(100);
+        CHECK(m.halted);
+        EQUAL(m.cr0, CR0_ET | CR0_MP | CR0_EM);
+        EQUAL(m.r[ECX], 0x12345678);
+    }
+    {   // LIDT moves the interrupt table in real mode too; a vector outside the table gives a double fault.
+        Machine m;
+        m.put(0x15000 + 0x20 * 4, {0x00, 0x01, 0x00, 0x10});  // vector 20h
+        m.put(0x15000 + 8 * 4, {0x00, 0x03, 0x00, 0x10});     // vector 8
+        m.idtr = {0x15000, 0x20 * 4 + 3};
+        m.put(0x10000, {0xCD, 0x20, 0xCD, 0x21});             // int 20h / int 21h
+        m.put(0x10100, {0x40, 0xCF});                         // inc ax / iret
+        m.put(0x10300, {0xF4});
+        m.start(0x1000, 0);
+        m.run(100);
+        EQUAL(m.r[EAX], 1);
+        EQUAL(m.last_vector, EX_DF);
+        EQUAL(m.eip, 0x301);
+        CHECK(m.halted && !m.shutdown);
+    }
+    {   // Not allowed: MOV CS, MOV from CR1, protected-mode instructions, 486 instructions.
+        for (auto code : std::initializer_list<std::initializer_list<int>>{{0x8E, 0xC8}, {0x0F, 0x20, 0xC8}, {0x63, 0xC0}, {0x0F, 0x00, 0xC0},
+                                                                           {0x0F, 0xC1, 0xC0}, {0x0F, 0xA2}, {0x0F, 0x01, 0x38}, {0xF0, 0x90}}) {
+            Machine m;
+            m.handler(EX_UD, 0x1000, 0x100);
+            m.put(0x10000, code);
+            m.put(0x10100, {0xF4});
+            m.start(0x1000, 0);
+            m.run(10);
+            EQUAL(m.last_vector, EX_UD);
+            EQUAL(m.word(0x17FFA), 0);                        // address of the faulting instruction
+        }
+    }
+    {   // run() returns near the requested number of instructions and continues where it was.
+        Machine m;
+        m.put(0x10000, {0x40, 0xEB, 0xFD});             // l: inc ax / jmp l
+        m.start(0x1000, 0);
+        uint64_t n = 0;
+        for (int k = 0; k < 100; k++) n += m.run(7);
+        CHECK(n >= 700 && n < 1000);
+        EQUAL(m.r[EAX], (n + 1) / 2);
+    }
+}
+
+// Runs the same random program twice, in blocks and one freshly decoded instruction at a time.
+// The results must agree, including code that overwrites itself, faults, tracing and interrupts.
+struct Snapshot {
+    uint32_t v[8 + 8];
+    explicit Snapshot(const Machine& m) {
+        std::memcpy(v, m.r, 32);
+        for (int s = 0; s < SEG_COUNT; s++) v[8 + s] = m.seg[s].sel;
+        v[14] = m.eip;
+        v[15] = m.get_eflags();
+    }
+    bool operator==(const Snapshot& o) const { return std::memcmp(v, o.v, sizeof v) == 0; }
+};
+
+bool verbose = false;
+std::string describe(Machine& m) {
+    char text[200];
+    const uint32_t at = m.seg[CS].base + m.eip;
+    int n = std::snprintf(text, sizeof text, "%04x:%04x sp=%04x fl=%05x ev=%d inh=%d cx=%x di=%x si=%x:", m.seg[CS].sel, m.eip, m.r[ESP], m.get_eflags(), m.event, m.inhibit, m.r[ECX], m.r[EDI], m.r[ESI]);
+    for (uint32_t k = 0; k < 10; k++) n += std::snprintf(text + n, sizeof text - size_t(n), " %02x", m.ram()[(at + k) % m.ram().size()]);
+    return text;
+}
+
+std::vector<uint8_t> random_program(std::mt19937& rng, size_t size) {
+    // First bytes of common instructions. Everything else appears too, just less often.
+    static const uint8_t kCommon[] = {0x00, 0x01, 0x02, 0x03, 0x29, 0x31, 0x39, 0x3B, 0x40, 0x43, 0x4A, 0x4F, 0x50, 0x53, 0x59, 0x5F, 0x72, 0x74, 0x75, 0x7C,
+                                      0x80, 0x81, 0x83, 0x85, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8D, 0xA4, 0xA5, 0xAA, 0xAB, 0xAC, 0xB0, 0xB8, 0xBB, 0xBE, 0xBF,
+                                      0xC1, 0xC6, 0xC7, 0xD1, 0xE2, 0xEB, 0xF3, 0xF7, 0xFE, 0xFF, 0x66, 0x67, 0x0F};
+    std::vector<uint8_t> p(size);
+    for (size_t k = 0; k < size; k++) {
+        const uint32_t x = rng();
+        p[k] = x & 1 ? kCommon[(x >> 8) % sizeof kCommon] : uint8_t(x >> 16);
+    }
+    return p;
+}
+
+void guest_program() {
+    const auto r = bench::run_core_rounds(7);
+    CHECK(r.ok);
+    EQUAL(r.instructions, bench::run_rounds(bench::Mode::DecodedCache, 7).instructions);
+}
+
+void random_programs(int seeds, int first) {
+    // Small memory, because it is compared often. Addresses above it read as FFh, so that path is used as well.
+    constexpr uint32_t kRam = 0x30000;
+    Machine a(kRam), b(kRam);
+    uint64_t total = 0, exceptions = 0, interrupts = 0;
+    for (int seed = first; seed < first + seeds; seed++) {
+        std::mt19937 rng{uint32_t(seed)};
+        std::vector<uint8_t> image = random_program(rng, kRam);
+        for (int v = 0; v < 256; v++) {  // handlers anywhere near the program
+            const uint32_t at = rng();
+            const uint8_t e[4] = {uint8_t(at), uint8_t(at >> 8 & 0x3F), 0x00, 0x10};
+            std::memcpy(&image[size_t(v) * 4], e, 4);
+        }
+        for (Machine* m : {&a, &b}) {
+            m->reset();
+            m->irq_line = false;
+            std::memcpy(m->ram().data(), image.data(), image.size());
+        }
+        uint32_t regs[8];
+        for (auto& x : regs) x = rng() & (rng() & 1 ? 0xFFFF : 0x3FFF);
+        for (Machine* m : {&a, &b}) {
+            m->start(0x1000, 0x1000);
+            for (int k = 0; k < 8; k++) if (k != ESP) m->r[k] = regs[k];
+        }
+        uint64_t done_a = 0, done_b = 0;
+        std::vector<std::string> trace;
+        for (int chunk = 0; chunk < 60 && !a.shutdown; chunk++) {
+            if (a.halted) a.halted = b.halted = false;
+            if (rng() % 8 == 0) { a.vector = b.vector = int(rng() & 0xFF); a.set_irq(true); b.set_irq(true); }
+            const int before = a.acks;
+            a.last_vector = -1;
+            const uint32_t length = 1 + rng() % 150;
+            if (verbose) trace.push_back("blocks " + std::to_string(done_a) + " " + describe(a));
+            done_a += a.run(length);
+            exceptions += a.last_vector >= 0;
+            interrupts += uint64_t(a.acks - before);
+            // An interrupt without room for its frame shuts the CPU down before it counts an instruction.
+            while ((done_b < done_a || a.shutdown) && !b.halted) {
+                if (verbose) trace.push_back("single " + std::to_string(done_b) + " " + describe(b));
+                b.flush_code();
+                done_b += b.step();
+            }
+            if (done_a != done_b || !(Snapshot(a) == Snapshot(b)) || a.halted != b.halted || a.shutdown != b.shutdown || a.ram() != b.ram()) {
+                failures++;
+                std::printf("FAIL random program %d, after %llu / %llu instructions\n", seed, (unsigned long long)done_a, (unsigned long long)done_b);
+                const Snapshot x(a), y(b);
+                for (int k = 0; k < 16; k++) if (x.v[k] != y.v[k]) std::printf("  state %d: %x / %x\n", k, x.v[k], y.v[k]);
+                for (size_t k = trace.size() > 24 ? trace.size() - 24 : 0; k < trace.size(); k++) std::printf("  %s\n", trace[k].c_str());
+                for (size_t k = 0; k < a.ram().size(); k++) if (a.ram()[k] != b.ram()[k]) { std::printf("  first difference in memory: %zx\n", k); break; }
+                break;
+            }
+        }
+        total += done_a;
+        if (failures > 5) return;
+    }
+    std::printf("random programs: %d, %llu instructions, %llu chunks ended in or after an exception, %llu interrupts\n", seeds,
+                (unsigned long long)total, (unsigned long long)exceptions, (unsigned long long)interrupts);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    // test_cpu [PROGRAMS [FIRST]]: with FIRST, shows the last instructions before a difference
+    verbose = argc > 2;
+    directed();
+    guest_program();
+    random_programs(argc > 1 ? std::atoi(argv[1]) : 1500, verbose ? std::atoi(argv[2]) : 1);
+    std::printf(failures ? "%d checks failed\n" : "all passed\n", failures);
+    return failures ? 1 : 0;
+}
