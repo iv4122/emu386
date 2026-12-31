@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M3 passed 2026-12-31. M4 is next. Version 9, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M4 passed 2026-12-31. M5 (Windows 98 on the PC) is next. Version 10, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -45,7 +45,7 @@ These are cheap to design in now and expensive to add later.
 | M3 save states | Versioned, with one section per device, because the hardware keeps growing. Each one is tied to its exact disk state |
 | M1, M3, M4 | Leave room for 64-bit registers and addresses in the decoder, save states and TLB, in case Stage E is done |
 | M4 CPUID, clock counter | Report a complete, consistent processor (name, family, caches, clock speed), because CPU-Z has to work in every Windows image |
-| M4 paging | Include write protection in kernel mode (WP), 4 MB pages (PSE) and global pages (PGE), hidden until M11 |
+| M4 paging | Include write protection in kernel mode (WP) and 4 MB pages (PSE), as in a real Pentium. Global pages (PGE) and PAE belong to the processor of the second profile and come in M11 |
 | M7 JIT | Reserve host SIMD registers and design the three floating-point modes of section 5 from the start |
 
 **Hardware freeze.** The emulator has two fixed machine profiles, and each virtual disk remembers its own. A profile does not change once Windows is installed on it. For the same reason, **the final image of a system is made only when all hardware of its profile exists**: Windows 98 after M9, Windows 2000 in M12.
@@ -96,7 +96,7 @@ CheckIt by TouchStone was sold commercially, and I found no sign that it became 
 
 **The CheckIt check:** it starts, shows the right processor, memory and drives, and its tests of memory, interrupt and DMA controllers, timers, clock, disks, video, keyboard and mouse find no error. This is also a good outside test of our PC hardware.
 
-**Passed 2026-12-31, on the PC and on the phone**, with the same pictures. It found three bugs that my own tests had missed, see [PROGRESS.md](PROGRESS.md). `tools/make_checkit_image.sh` makes the image, `tests/checkit/run.sh` and `tools/phone_checkit.sh` repeat the check. The coprocessor tests follow in M4, serial and parallel ports are not planned.
+**Passed 2026-12-31, on the PC and on the phone**, with the same pictures. It found three bugs that my own tests had missed, see [PROGRESS.md](PROGRESS.md). `tools/make_checkit_image.sh` makes the image, `tests/checkit/run.sh` and `tools/phone_checkit.sh` repeat the check. The coprocessor tests passed in M4. Serial and parallel ports are not planned.
 
 ### CPU-Z in the Windows images
 
@@ -188,7 +188,7 @@ The app opens with a list of images: name, system, size, last screenshot. Tap on
 
 | Guest mode | How it runs | Used by |
 |---|---|---|
-| x87 set to 64-bit precision | Exact 80-bit software (Berkeley SoftFloat) | Default after reset, precise math |
+| x87 set to 64-bit precision | Exact 80-bit software (our own, `core/cpu/float80.cpp`) | Default after reset, precise math |
 | x87 set to 24/53-bit precision | Native ARM float/double | Most compiled programs, Direct3D games |
 | SSE | Native ARM SIMD | XP-era programs, 3D drivers |
 
@@ -285,7 +285,7 @@ Passed on 2026-12-31. About 4,000 lines instead of the 5.5k estimated.
 | Speed starting FreeDOS | PC 237, phone 111 million instructions/s |
 
 - **Moved from M4 to M2:** protected mode without privilege changes, and the 486 instructions, because SeaBIOS needs both.
-- **Until M4** the `freedos` image starts without a JEMM memory manager, which needs paging. The menu entries for it stop the emulator with a message.
+- The `freedos` image starts without a JEMM memory manager, which needs paging. Since M4 its menu entries 1 to 3 work too. Entry 4 stays the normal one, because it is faster and simpler.
 - **Power loss of the whole phone:** solved in M3, see below.
 
 ### M3 results
@@ -314,6 +314,27 @@ Passed on 2026-12-31. The app and its connection to the core are about 2,400 lin
 
 **Known limits:** one PC runs at a time and pauses when you leave the app. A real USB or Bluetooth mouse is not supported yet (M10).
 DOS programs that wait in a loop keep one core busy.
+
+### M4 results
+Passed on 2026-12-31. The processor is now a Pentium at 200 MHz with coprocessor, about 4,400 lines in `core/cpu`.
+
+| Check | Result |
+|---|---|
+| test386.asm, as 386 and as Pentium | **Passes to the end** (POST code FF). All 44,926 lines of its arithmetic results are equal to the reference |
+| x87 against this PC's real processor (i7-11800H) | 384 instructions, 76.8 million tests. **Basic arithmetic, conversions, flags and errors are equal to the bit.** Sine, logarithm and the like: 90-98 % equal, the rest differs by 1 in the last place, never more |
+| Same x87 results on ARM64 | Yes, same checksum |
+| Privilege levels, call gates, tasks, virtual 8086 mode, debug registers | 392 lines of results, equal to Bochs |
+| i386 Linux (Tiny Core 15.0 with kernel 6.6.8, and 16.2) | **Boots to a shell** on the PC; version 15 also on the phone and in the app. Calculates, sorts and reads the CD correctly, no kernel error |
+| Linux boot, 1.9 billion instructions | PC 12.3 s, phone 22.7 s (83 million instructions/s) |
+| CheckIt | Finds the coprocessor. System board test: 9 of 9, three of them for the coprocessor |
+| FreeDOS with memory managers (JEMMEX, JEMM386) | All three menu entries start, show their memory and switch off |
+
+- **Speed starting FreeDOS:** PC about 200 (237 in M2), phone 107 (111 in M2) million instructions/s. That is the price of paging and privilege checks.
+- **Different from Bochs on purpose,** following Intel's manual: an unknown model-specific register causes a fault, and the fault for a protected debug register saves the resume flag.
+- **Not copied from the 386:** flags that Intel calls undefined. Only the last, optional part of test386 looks at them.
+- **Not reported to the guest:** the virtual 8086 extensions (VME). They are optional and Windows 98 works without them *(to be confirmed in M5)*.
+- **Switching off** now goes through a small power switch in our hardware. The old way, "interrupts off and HLT", does not work under a memory manager.
+- The Linux test needs 96 MB of memory or more. With the app's standard of 64 MB, Tiny Core stops, on the PC too.
 
 ## 7. Speed targets
 

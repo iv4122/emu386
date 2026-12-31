@@ -10,6 +10,8 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `app-list.png`, `app-list-menu.png` | M3: the list of PCs, and what can be done with one | phone |
 | `app-freedos.png` | M3: FreeDOS in the app with the touch keyboard | phone |
 | `app-edit-landscape.png`, `app-keyboard-landscape.png` | M3: the FreeDOS editor sideways, without and with the keyboard | phone |
+| `app-linux.png` | M4: Linux (Tiny Core 15) in the app, on the emulated Pentium | phone |
+| `app-checkit-coprocessor.png` | M4: CheckIt's speed test with coprocessor | phone |
 | `app-checkit-benchmark.png` | M3: CheckIt's speed test in real time | phone |
 | `app-checkit-mouse.png` | M3: CheckIt's mouse test, passed with the touchpad | phone |
 | `phone-m0-speed-test.png` | M0: the test app after the 10-minute heat test | phone |

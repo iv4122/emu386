@@ -10,6 +10,9 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 3 | M1: 386 processor, real mode | done, **M1 passed** |
 | 4 | M2: BIOS, FreeDOS media, 32-bit protected mode basics | done |
 | 5 | M2: PC hardware, disk images, FreeDOS on PC and phone | done, **M2 passed** |
+| 6 | CheckIt as an outside check, project on GitHub | done |
+| 7 | M3: Android app | done, **M3 passed** |
+| 8 | M4: complete Pentium processor with coprocessor, Linux | done, **M4 passed** |
 
 ---
 
@@ -204,3 +207,53 @@ The app runs 52 to 121 million instructions per second, depending on what the gu
 wait in a loop keep one core busy.
 
 **M3 passed.**
+
+---
+
+## Iteration 8 - The complete processor (M4) (2026-12-31)
+
+**Done**
+- **Privilege levels, call gates, hardware tasks, virtual 8086 mode, paging** with 4 KB and 4 MB pages, debug registers.
+- **Coprocessor (x87)**: own 80-bit arithmetic with whole numbers only, so PC and phone give the same results to the bit.
+- **Pentium instructions**: CPUID, clock counter, model-specific registers, CMPXCHG8B. The guest sees a Pentium at 200 MHz.
+- **Linux boots to a shell** on the PC, on the phone and in the app. It is now part of the tests.
+- **FreeDOS with memory managers**: start menu entries 1 to 3, which had stopped with a message until now.
+- **App 0.4** with the new processor. Sessions saved by version 0.3 continue on the same screen; checked on the phone.
+- The CheckIt check also runs the coprocessor tests and waits for the end of the speed test. All pictures taken again on the phone.
+
+**Findings: every outside reference found something**
+- *This PC's real processor* (x87): about ten small differences, for example the order of error checks, reserved bits of the control
+  word, results of FPREM and FSCALE for extreme numbers, and an undocumented instruction.
+- *Bochs* (protected mode): the I/O permission map was ignored in virtual 8086 mode, a task switch did not clear local breakpoints,
+  the resume flag was missing after a task gate, and a fault in a half-loaded task used the wrong stack.
+- *Linux*: a quarter of the time went into decoding, because the table for decoded code was too small for an operating system. A 16 times
+  larger table made the boot faster: from about 130 to 153 million instructions/s on the PC.
+- *JEMM*: switching FreeDOS off crashed inside the BIOS. The BIOS had only "interrupts off, then HLT" to switch off. A memory manager
+  catches HLT and waits with interrupts on, so the timer destroyed the BIOS's stack. The processor was right; the PC had no power
+  switch. Now it has one, and the DOS test starts and switches off with all three memory managers.
+- *The memory-checked build*: one overflow in the conversion to decimal numbers.
+- The BIOS files had contained the build time and the name of the PC. Now every build gives the same files, without them.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| test386.asm, as 386 and as Pentium | passes to the end, 44,926 result lines equal to the reference |
+| x87 against the real i7-11800H | 384 instructions, 76.8 million tests, all passed; same checksum on ARM64 |
+| Protected mode against Bochs | 392 result lines equal |
+| Linux boot, 1.9 billion instructions | PC 12.3 s, phone 22.7 s; math, sorting, CD checksum correct, no kernel error |
+| CheckIt | 15 of 15 sessions on PC and phone; system board 9 of 9 |
+| Speed starting FreeDOS | PC about 200, phone 107 million instructions/s (M2: 237 and 111) |
+| PC tests in three builds | 11 of 11 passed in each, 143 s |
+| M3 check on the phone, with app 0.4 | all passed |
+
+| CheckIt 3.0 in the app, real time | App 0.3, no coprocessor | App 0.4, three runs |
+|---|---|---|
+| Whetstones (math) | 2.7 million | **40 to 54 million**, 15 to 20 times faster |
+| Dhrystones (whole numbers) | 117,629 | 100,825, about 14 % slower: the price of paging and privilege checks |
+
+**Known limits:** the coprocessor always calculates with 80 bits in software; the fast modes come in M11. Tiny Core Linux needs 96 MB of
+memory, more than the app's standard of 64 MB. The tests under ARM64 emulation and with memory checks leave Linux out, because it
+would take too long there; Linux on ARM64 was checked on the phone itself.
+
+**M4 passed.**

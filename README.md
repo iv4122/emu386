@@ -4,11 +4,11 @@ Goal: run Windows 98, then 2000/XP, on an Android phone with an emulator written
 See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHONE_REQUIREMENTS.md) and the [screenshots](docs/screenshots/README.md).
 
 **Now:** an Android app with a list of PCs. It runs FreeDOS with touch keyboard and mouse, and continues where you left off.
-Windows 98 needs the rest of the processor first (M4).
+The processor is a complete Pentium with coprocessor, and a small Linux starts. Next is Windows 98 (M5).
 
-| | | |
-|---|---|---|
-| ![List of PCs](docs/screenshots/app-list.png) | ![FreeDOS](docs/screenshots/app-freedos.png) | ![CheckIt](docs/screenshots/app-checkit-benchmark.png) |
+| | | | |
+|---|---|---|---|
+| ![List of PCs](docs/screenshots/app-list.png) | ![FreeDOS](docs/screenshots/app-freedos.png) | ![Linux](docs/screenshots/app-linux.png) | ![CheckIt](docs/screenshots/app-checkit-benchmark.png) |
 
 ## Build and test
 
@@ -16,11 +16,13 @@ Windows 98 needs the rest of the processor first (M4).
 ```
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_sst386.sh   # once, 600 MB of CPU tests
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_freedos.sh  # once, 590 MB of FreeDOS media
+wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_test386.sh  # once, 4 MB, test of protected mode and paging
+wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_linux.sh    # once, 38 MB, two small Linux CDs
 wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_freedos_image.sh   # once, after the first build: images/freedos
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh         # about one minute
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh full    # every CPU test on every build
 ```
-It needs clang, lld, cmake, ninja, nasm, qemu-user, mtools, dosfstools and the ARM64 cross libraries.
+It needs clang, lld, cmake, ninja, nasm, qemu-user, mtools, dosfstools, p7zip-full and the ARM64 cross libraries.
 
 **Start a system on the PC** (Ctrl+] quits; `--help` shows all options):
 ```

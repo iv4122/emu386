@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds firmware/bios.bin and firmware/vgabios.bin from the SeaBIOS sources (LGPL-3).
+# Builds firmware/bios.bin and firmware/vgabios.bin from the SeaBIOS sources (LGPL-3),
 # with the changes in firmware/bios.patch and firmware/vgabios.patch.
 # Needs gcc, make, python3 and iasl (package acpica-tools). The result is in git, so this is only for updates.
 version=rel-1.17.0
