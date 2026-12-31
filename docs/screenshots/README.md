@@ -20,6 +20,11 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `phone-m2-freedos-editor.png` | M2: the FreeDOS editor | phone * |
 | `phone-m2-freedos-files.png` | M2: programs of the FreeDOS image | phone * |
 | `checkit/sheet1.png` to `sheet4.png` | CheckIt 3.0: all 72 screens of its hardware tests at a glance. The single pictures are in the same folder | phone * |
+| `pc-m5-windows98-setup.png`, `pc-m5-windows98-welcome.png` | M5: Windows 98 setup, and its first start | PC |
+| `pc-m5-windows98-desktop.png` | M5: the desktop of Windows 98 with the CPU-Z shortcut | PC |
+| `pc-m5-windows98-devices.png` | M5: Device Manager, everything found and without a problem | PC |
+| `pc-m5-windows98-scandisk.png` | M5: Windows' own disk check finds no error | PC |
+| `pc-m5-cpu-z.png`, `pc-m5-cpu-z-mainboard.png` | M5: CPU-Z shows the emulated processor and board | PC |
 | `pc-m2-livecd-menu.png` | M2: start menu of the FreeDOS LiveCD | PC |
 | `pc-m2-freedos-installing.png` | M2: the FreeDOS installer writing to the virtual disk | PC |
 | `pc-m2-vga-256-colours.png` | M2: test picture in 320x400 with 256 colors | PC |

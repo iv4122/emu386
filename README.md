@@ -4,11 +4,16 @@ Goal: run Windows 98, then 2000/XP, on an Android phone with an emulator written
 See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHONE_REQUIREMENTS.md) and the [screenshots](docs/screenshots/README.md).
 
 **Now:** an Android app with a list of PCs. It runs FreeDOS with touch keyboard and mouse, and continues where you left off.
-The processor is a complete Pentium with coprocessor, and a small Linux starts. Next is Windows 98 (M5).
+The processor is a complete Pentium with coprocessor, and a small Linux starts. **Windows 98 installs from its CD and runs in the PC version**
+of the emulator. Next is Windows 98 on the phone (M6).
 
 | | | | |
 |---|---|---|---|
 | ![List of PCs](docs/screenshots/app-list.png) | ![FreeDOS](docs/screenshots/app-freedos.png) | ![Linux](docs/screenshots/app-linux.png) | ![CheckIt](docs/screenshots/app-checkit-benchmark.png) |
+
+Windows 98 in the PC version, with CPU-Z:
+
+![Windows 98 with CPU-Z](docs/screenshots/pc-m5-cpu-z.png)
 
 ## Build and test
 
@@ -36,6 +41,15 @@ wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_checkit_image.sh   # 
 wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tests/checkit/run.sh          # all its tests, 40 seconds
 tools/phone_checkit.sh FOLDER                                                 # the same on the phone, with pictures (Git Bash)
 ```
+
+**Windows 98** (needs your own CD image `files/Windows 98 Second Edition.iso` and your product key in `files/win98se.txt`):
+```
+wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_cpuz.sh                 # once, CPU-Z from its maker
+wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_windows98_image.sh   # installs it: images/win98-test, about 20 minutes
+wsl -d Ubuntu-24.04 -u root -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win98/boots.sh ~/build/emu386/x64/emu386 images/win98-test'   # 10 starts
+wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win98/programs.sh ~/build/emu386/x64/emu386 images/win98-test build/win98'  # CPU-Z, ScanDisk
+```
+The image contains your product key. Keep it to yourself.
 
 **Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `push`, `run`, `clean`.
 

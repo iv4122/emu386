@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M4 passed 2026-12-31. M5 (Windows 98 on the PC) is next. Version 10, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M5 passed 2026-12-31. M6 (Windows 98 on the phone) is next. Version 11, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -76,7 +76,7 @@ These are cheap to design in now and expensive to add later.
 |---|---|---|
 | `freedos` | M2 | FreeDOS 1.4. Free software, so it can ship inside the app |
 | `freedos-checkit` | M3 (done) | The `freedos` image plus the CheckIt diagnostic program, started with `checkit`. For your own use |
-| `win98-test` | M5 | First working install, for development only. Replaced in M9 |
+| `win98-test` | M5 (done) | First working install, for development only. Replaced in M9 |
 | `win98-clean`, `win98-ready` | M9 | Windows 98 SE on the finished `win98` profile |
 | `win2000-clean`, `win2000-ready` | M12 | Windows 2000 Advanced Server SP4 (the CD provided) |
 | `winxp-clean`, `winxp-ready` | M13 | Windows XP Professional SP3 |
@@ -102,7 +102,7 @@ CheckIt by TouchStone was sold commercially, and I found no sign that it became 
 
 | Images | CPU-Z version |
 |---|---|
-| All Windows 98 images | Vintage Edition 1.04, made for Windows 95/98 |
+| All Windows 98 images | Vintage Edition 1.04, made for Windows 95/98 (installed in M5, works). `tools/get_cpuz.sh` downloads it and makes the CD |
 | Windows 2000 | The newest version that runs there. Support is not confirmed anywhere, so several versions are tried in M12 |
 | Windows XP | The newest 2.x, 32-bit. Versions 3.x need Windows 7 |
 | Windows XP x64 | The newest 2.x that runs there, 64-bit if possible |
@@ -332,9 +332,26 @@ Passed on 2026-12-31. The processor is now a Pentium at 200 MHz with coprocessor
 - **Speed starting FreeDOS:** PC about 200 (237 in M2), phone 107 (111 in M2) million instructions/s. That is the price of paging and privilege checks.
 - **Different from Bochs on purpose,** following Intel's manual: an unknown model-specific register causes a fault, and the fault for a protected debug register saves the resume flag.
 - **Not copied from the 386:** flags that Intel calls undefined. Only the last, optional part of test386 looks at them.
-- **Not reported to the guest:** the virtual 8086 extensions (VME). They are optional and Windows 98 works without them *(to be confirmed in M5)*.
+- **Not reported to the guest:** the virtual 8086 extensions (VME). They are optional and Windows 98 works without them (confirmed in M5).
 - **Switching off** now goes through a small power switch in our hardware. The old way, "interrupts off and HLT", does not work under a memory manager.
 - The Linux test needs 96 MB of memory or more. With the app's standard of 64 MB, Tiny Core stops, on the PC too.
+
+### M5 results
+Passed on 2026-12-31. Windows 98 SE installs from the original CD and runs. The emulated hardware needed no change, only the BIOS did.
+
+| Check | Result |
+|---|---|
+| Full installation from the CD | **Complete, by script and without help**, 18 minutes |
+| 10 clean starts and shutdowns in a row | **10 of 10**, about 6 s each |
+| Disk | Marked clean, no errors. ScanDisk: no errors |
+| CPU-Z 1.04 | Opens by double-click; Intel Pentium P54CS, steady 199.99 to 200.00 MHz, 8+8 KB cache, i440FX/PIIX3, 128 MB; the CPU, Caches, Mainboard, Memory, SPD and Graphics pages open; closes normally |
+| Device Manager | PCI bus, chipset, floppy, disks, CD and mouse found, no device with a problem, all drives in 32-bit mode |
+| Result: `win98-test` image | made by `tools/make_windows98_image.sh`, checked by `tests/win98/boots.sh` |
+
+- **BIOS:** two things kept Windows from finding hardware by itself: an announced but empty Plug and Play BIOS, and a floppy controller left in reset. Both are changed, see [firmware/README.md](firmware/README.md).
+- **Clock:** Windows' own change to daylight saving time is switched off in our images, because the clock of the phone or PC already includes it.
+- **Next in M8:** Windows runs with 640x480 in 16 colors until it gets a better graphics card, and it has no sound and no network.
+- **For M7:** hardware detection is the slowest part (about 65 million instructions/s on the PC). Most of the time goes into page tables.
 
 ## 7. Speed targets
 
@@ -414,6 +431,8 @@ CPU-Z is free, and I download it from its maker, cpuid.com, in M5 (Windows 98), 
 | **Windows 98:** it misses some TLB flushes, which breaks it on some modern CPUs | Modest TLB, flushed fully on CR3 writes in the `win98` profile |
 | **Windows 98:** USB tablet support is uncertain. There are reports of 98 not finding the mouse in newer QEMU versions | Test early in M9. Fallback: steer the PS/2 mouse using the hardware cursor position |
 | **Windows 98:** has no built-in driver for USB sticks | Files go in through a CD image, or a driver you supply |
+| **Windows 98:** it believes a BIOS that announces Plug and Play, and then does not look for the PCI bus itself | The BIOS does not announce it (M5) |
+| **Windows 98:** it keeps the contents of the old CD if the new one has the same header | `tools/make_cd.py` writes a checksum into the header (M5) |
 | **Real USB:** the phone runs most sticks at USB 2.0 speed, which a USB 1.1 controller can't represent | M10 targets mice, gamepads and serial adapters. Sticks use the virtual one, or EHCI later |
 | **Real USB:** webcams and audio need isochronous transfers, unproven without root | Not promised in M10 |
 | **CPU-Z:** it loads its own driver, which reads processor registers, PCI cards and BIOS tables directly | Unknown processor registers give the normal processor error, not a stop of the emulator. The answers follow a real Pentium or Pentium III |

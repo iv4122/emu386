@@ -13,6 +13,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 6 | CheckIt as an outside check, project on GitHub | done |
 | 7 | M3: Android app | done, **M3 passed** |
 | 8 | M4: complete Pentium processor with coprocessor, Linux | done, **M4 passed** |
+| 9 | M5: Windows 98 on the PC, `win98-test` image | done, **M5 passed** |
 
 ---
 
@@ -257,3 +258,50 @@ memory, more than the app's standard of 64 MB. The tests under ARM64 emulation a
 would take too long there; Linux on ARM64 was checked on the phone itself.
 
 **M4 passed.**
+
+## Iteration 9 - Windows 98 on the PC (M5) (2026-12-31)
+
+**Done**
+- **Windows 98 SE installs from the original CD**, from an empty disk to the desktop: partition, format, copying, hardware detection,
+  three restarts, first login. The processor and the devices needed no change for it.
+- **`tools/make_windows98_image.sh`** does the whole installation without help and makes the image `win98-test`. M6 and M9 can use it too.
+  The product key goes from the file in `files/` straight into the setup page. It is never shown, stored or photographed.
+- **CPU-Z 1.04 is installed**, with a shortcut on the desktop. `tools/get_cpuz.sh` downloads it from its maker, checks it and puts it
+  on a small CD together with an installation script (`tools/make_cd.py`, `tools/windows/install98.vbs`).
+- **`tests/win98/boots.sh`** starts an image again and again, checks that the desktop appears, shuts Windows down through the Start menu
+  and looks at the disk afterwards. `tests/win98/programs.sh` does the CPU-Z check and runs ScanDisk.
+- New command `idle` for scripts: wait until the guest has nothing more to do. That is how a script sees that Windows has finished starting.
+- New Windows PCs get 128 MB of memory, in the app and on the command line. App version 0.5, with the new BIOS.
+
+**Findings: the emulated hardware was fine, the BIOS was not**
+- *No PCI bus in Windows.* The Device Manager showed "Plug and Play BIOS" with an error, and neither the PCI bus nor the cards on it.
+  SeaBIOS announces a Plug and Play BIOS but answers "not supported" to every question, and Windows then does not look for the PCI bus itself.
+  Without this announcement it finds everything.
+- *No floppy drive in 32-bit mode.* Windows asked the floppy controller for its status four times, got nothing, and gave up. SeaBIOS keeps the
+  controller in reset while it is not in use. Now it wakes the controller again, and Windows installs its driver.
+- *A new CD that looked like the old one.* Windows kept showing the old files after a change of CD, because my CD images had identical
+  headers. Real CDs differ in date or name. The script now writes a checksum of the contents into the header.
+- *My mistake:* two builds of the BIOS had failed without my noticing, because my script filtered the error messages. So the first
+  "10 starts" were made with the previous BIOS. All checks below were made with the final one.
+- Hardware detection is the slowest part, about 65 million instructions/s. Most of that time goes into page tables. This is a task for M7.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Full installation from the CD, by script | complete without help, 117,500 million instructions in 18 minutes (108 million/s) |
+| 10 starts and shutdowns in a row | 10 of 10, desktop reached each time; 22 s of guest time, about 6 s of real time each |
+| Disk after that | marked clean, no errors (fsck) |
+| Windows' own disk check (ScanDisk) | "did not find any errors on this drive" |
+| Device Manager | PCI bus, chipset, floppy, disks, CD, mouse found. No device with a problem. "Your system is configured for optimal performance" |
+| Floppy in Windows | 200,000 bytes read and written, no differences |
+| CPU-Z | opens by double-click; Intel Pentium P54CS, steady 199.99 to 200.00 MHz, 8+8 KB cache, i440FX/PIIX3, 128 MB; the CPU, Caches, Mainboard, Memory, SPD and Graphics pages open; closes normally |
+| Start, Shut Down | switches the PC off |
+| PC tests in three builds, with the final BIOS | 11 of 11 passed in each, 137 s |
+| CheckIt, with the final BIOS | 15 of 15 sessions on PC and phone |
+| M3 check on the phone, with app 0.5 | all passed |
+
+**Known limits:** Windows shows 640x480 in 16 colors, because it has no driver for a better card yet (M8). There is no sound and no network (M8).
+The image `win98-test` is private, like all Windows images: it contains the product key.
+
+**M5 passed.** Next is M6: Windows 98 on the phone.
