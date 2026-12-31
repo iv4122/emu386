@@ -1,158 +1,209 @@
 package org.emu386.app
 
-import android.app.Activity
-import android.app.ActivityManager
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.graphics.Typeface
-import android.os.Build
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Outline
+import android.net.Uri
 import android.os.Bundle
-import android.os.PowerManager
-import android.os.SystemClock
-import android.util.Log
-import android.view.WindowManager
-import android.widget.Button
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
-import android.widget.TextView
+import android.widget.Toast
 import java.io.File
-import java.util.Locale
-import kotlin.concurrent.thread
-import org.json.JSONArray
-import org.json.JSONObject
+import java.io.IOException
+import org.emu386.app.Ui.choose
+import org.emu386.app.Ui.column
+import org.emu386.app.Ui.confirm
+import org.emu386.app.Ui.dialog
+import org.emu386.app.Ui.dp
+import org.emu386.app.Ui.iconButton
+import org.emu386.app.Ui.label
+import org.emu386.app.Ui.longWork
+import org.emu386.app.Ui.padForSystemBars
+import org.emu386.app.Ui.pickedFile
+import org.emu386.app.Ui.problem
+import org.emu386.app.Ui.row
+import org.emu386.app.Ui.size
+import org.emu386.app.Ui.sizeText
+import org.emu386.app.Ui.surface
 
-/**
- * M0 test screen: checks JIT memory, measures interpreter speed and records what the phone offers.
- * From a PC: adb shell am start -n org.emu386.app/.MainActivity --ei seconds 600
- */
-class MainActivity : Activity() {
-    private lateinit var output: TextView
-    private lateinit var buttons: List<Button>
-    @Volatile private var running = false
+/** The list of systems. Each one is a hard disk that can be started. */
+class MainActivity : BaseActivity() {
+    private lateinit var cards: LinearLayout
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        output = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            textSize = 13f
-            setTextIsSelectable(true)
-            text = "Quick test: JIT memory and speed, about 15 seconds.\n10-minute test: also shows slowdown from heat.\n"
+        cards = column { setPadding(dp(16), dp(4), dp(16), dp(24)) }
+        val page = column {
+            setBackgroundColor(Ui.BACK)
+            addView(row {
+                setPadding(dp(20), dp(12), dp(8), dp(8))
+                addView(label("Your PCs", 26f, bold = true), size(0, -2, 1f))
+                addView(iconButton(R.drawable.ic_add, "Add a system", ::addMenu), size(dp(48), dp(48)))
+                addView(iconButton(R.drawable.ic_info, "About") { startActivity(Intent(context, AboutActivity::class.java)) }, size(dp(48), dp(48)))
+            })
+            addView(ScrollView(context).apply { addView(cards) }, size(-1, 0, 1f))
         }
-        buttons = listOf("Quick test" to 0, "10-minute test" to 600).map { (label, seconds) ->
-            Button(this).apply { text = label; setOnClickListener { start(seconds) } }
-        }
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
-            buttons.forEach(::addView)
-            addView(output)
-        }
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(column) })
-        startFromIntent(intent)
+        setContentView(page)
+        page.padForSystemBars()
+
+        library.cleanUp()
+        if (!library.freedosInstalled) installFreedos()
+        else if (state == null && !follow(intent)) library.find(library.startWithApp)?.let { start(it) }
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); follow(intent) }
+    override fun onStart() {
+        super.onStart()
+        refresh()
+        if (Session.image != null) Session.close { refresh() }  // no longer shown by a machine screen, so its disk has to be free
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        startFromIntent(intent)
+    /** A system can be started from outside by its folder name: am start -f 0x04000000 -n org.emu386.app/.MainActivity --es open freedos */
+    private fun follow(intent: Intent): Boolean {
+        val image = library.find(intent.getStringExtra("open") ?: return false) ?: return false
+        intent.removeExtra("open")
+        start(image, fresh = intent.getBooleanExtra("fresh", false))
+        return true
     }
 
-    private fun startFromIntent(intent: Intent) {
-        if (intent.hasExtra("seconds")) start(intent.getIntExtra("seconds", 0).coerceIn(0, 3600))
+    private fun start(image: PcImage, fresh: Boolean = false) =
+        startActivity(Intent(this, MachineActivity::class.java).putExtra(MachineActivity.FOLDER, image.folder.name).putExtra(MachineActivity.FRESH, fresh))
+
+    private fun installFreedos() {
+        val asset = try { assets.open("freedos.zip") } catch (e: IOException) { library.freedosInstalled = true; return }
+        longWork("Preparing FreeDOS", "FreeDOS can't be installed", { p -> asset.use { library.accept(library.importFile("freedos", it, p), null, null) } }) {
+            library.freedosInstalled = true
+            refresh()
+        }
     }
 
-    private fun start(longSeconds: Int) {
-        if (running) return
-        running = true
-        buttons.forEach { it.isEnabled = false }
-        output.text = ""
-        thread(name = "m0-test", priority = Thread.MAX_PRIORITY) {
-            try {
-                measure(longSeconds)
-            } catch (e: Throwable) {
-                Log.e(TAG, "test failed", e)
-                show("FAILED: $e")
+    // --- the list
+
+    private fun refresh() {
+        cards.removeAllViews()
+        val images = library.list()
+        for (image in images) cards.addView(card(image), size(-1, -2).apply { topMargin = dp(12) })
+        if (images.isEmpty()) cards.addView(label("No systems yet. Tap + to add a hard disk.", 16f, Ui.SOFT).apply { gravity = Gravity.CENTER; setPadding(0, dp(80), 0, 0) })
+    }
+
+    private fun card(image: PcImage): View = row {
+        background = surface()
+        setPadding(dp(12), dp(12), dp(4), dp(12))
+        val round = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, dp(8f)) }
+        addView(FrameLayout(context).apply {
+            outlineProvider = round
+            clipToOutline = true
+            setBackgroundColor(Color.BLACK)
+            val picture = image.preview.takeIf { it.isFile }?.let { BitmapFactory.decodeFile(it.path) }
+            if (picture != null) addView(ImageView(context).apply { setImageBitmap(picture); scaleType = ImageView.ScaleType.FIT_XY })
+            else addView(label(">_", 22f, Ui.SOFT).apply { gravity = Gravity.CENTER })
+        }, size(dp(124), dp(93)))
+        addView(column {
+            setPadding(dp(14), 0, 0, 0)
+            addView(label(image.name, 17f, bold = true).apply { maxLines = 2 })
+            addView(label("${Library.SYSTEMS[image.system] ?: "Other"}, ${sizeText(image.disk.length())} disk, ${image.ramMb} MB memory", 13f, Ui.SOFT).apply { setPadding(0, dp(2), 0, dp(6)) })
+            val paused = image.state.exists()
+            addView(label(if (paused) "Paused" else "Off", 13f, if (paused) Ui.ACCENT else Ui.SOFT, bold = true))
+            if (library.startWithApp == image.folder.name) addView(label("Starts with the app", 13f, Ui.SOFT))
+        }, size(0, -2, 1f))
+        addView(iconButton(R.drawable.ic_more, "Actions for ${image.name}") { actions(it, image) }, size(dp(48), dp(48)))
+        contentDescription = "${if (image.state.exists()) "Continue" else "Start"} ${image.name}"
+        setOnClickListener { start(image) }
+    }
+
+    private fun PopupMenu.item(text: String, action: () -> Unit) = menu.add(text).setOnMenuItemClickListener { action(); true }
+
+    private fun actions(at: View, image: PcImage) = PopupMenu(this, at).run {
+        val paused = image.state.exists()
+        item(if (paused) "Continue" else "Start") { start(image) }
+        if (paused) item("Start again…") { confirm("Start ${image.name} again?", "The paused session is lost, like after a power cut.", "Start again") { start(image, fresh = true) } }
+        item("Settings") { startActivity(Intent(this@MainActivity, SettingsActivity::class.java).putExtra(MachineActivity.FOLDER, image.folder.name)) }
+        val automatic = library.startWithApp == image.folder.name
+        item(if (automatic) "Don't start with the app" else "Start with the app") { library.startWithApp = if (automatic) "" else image.folder.name; refresh() }
+        item("Duplicate") {
+            longWork("Copying ${image.name}", "The copy failed", { p -> checkSpace(image.disk.length() + image.changes.length()); library.duplicate(image, p) }) { refresh() }
+        }
+        item("Export…") { export(image) }
+        item("Reset to clean…") {
+            confirm("Reset ${image.name}?", "The hard disk goes back to how it was when you added it. Everything that was changed or installed since then is deleted.", "Reset") {
+                longWork("Resetting", "The reset failed", { library.reset(image) }) { refresh() }
             }
-            runOnUiThread { buttons.forEach { it.isEnabled = true } }
-            running = false
+        }
+        item("Delete…") {
+            confirm("Delete ${image.name}?", "The hard disk and everything on it is deleted from this phone.", "Delete") {
+                longWork("Deleting", "It can't be deleted", { library.delete(image) }) { refresh() }
+            }
+        }
+        show()
+    }
+
+    private fun export(image: PcImage) {
+        val then = {
+            newFile("${image.folder.name}.zip", "application/zip") { uri ->
+                longWork("Exporting ${image.name}", "The export failed", { p ->
+                    try {
+                        library.export(image, contentResolver.openOutputStream(uri, "wt") ?: throw IOException("The file can't be written."), p)
+                    } catch (e: Throwable) {
+                        runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) }  // no half files
+                        throw e
+                    }
+                }) { Toast.makeText(this, "${image.name} is exported", Toast.LENGTH_SHORT).show() }
+            }
+        }
+        if (image.state.exists()) confirm("Export a paused PC?", "The file will hold the disk, but not the paused session. For a clean copy, shut the system down first.", "Export", then) else then()
+    }
+
+    // --- adding
+
+    private fun addMenu(at: View) = PopupMenu(this, at).run {
+        item("Import a disk (.zip or .img)") { pickFile(::import) }
+        item("New empty disk") { ask("New empty disk", "", true) { name, system, megabytes ->
+            longWork("Creating", "The disk can't be created", { library.create(name, system, megabytes) }) { refresh() }
+        } }
+        show()
+    }
+
+    private fun import(uri: Uri) {
+        val (name, length) = pickedFile(uri)
+        longWork("Importing $name", "The import failed", { p ->
+            checkSpace(length)
+            open(uri).use { if (!name.endsWith(".zip", true)) p.total = length; library.importFile(name, it, p) }
+        }) { new ->
+            if (new.hasSettings) { library.accept(new, null, null); refresh() }
+            else ask("What is on this disk?", new.suggestedName, false, { library.drop(new) }) { title, system, _ -> library.accept(new, title, system); refresh() }
         }
     }
 
-    private fun measure(longSeconds: Int) {
-        val report = JSONObject()
-        val phone = phoneInfo()
-        val device = JSONObject(Native.device())
-        report.put("phone", phone).put("device", device)
-        show("${phone["model"]}, Android ${phone["android"]}, ${phone["ram_mb"]} MB RAM")
-        show("OpenGL ES ${phone["gles"]}, Vulkan ${phone["vulkan"]}, USB host ${phone["usb_host"]}")
-        show("page size ${device["page_size"]}, fastest core ${device["fastest_core"]}\n")
-
-        val jit = JSONArray(Native.jitMemory())
-        report.put("jit_memory", jit)
-        show("JIT memory:")
-        for (i in 0 until jit.length()) {
-            val m = jit.getJSONObject(i)
-            val result = if (m.getBoolean("ok")) String.format(Locale.US, "works, %.1f us per change", m.getDouble("patch_us")) else "refused: ${m["detail"]}"
-            show("  ${m["method"]}\n    $result")
+    private fun ask(title: String, name: String, withSize: Boolean, cancelled: () -> Unit = {}, then: (String, String, Int) -> Unit) {
+        val text = EditText(this).apply { setText(name); hint = "Name"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES; setSelectAllOnFocus(true) }
+        var system = "other"
+        var megabytes = 2048
+        val systems = Library.SYSTEMS.toList()
+        fun picker(first: String, options: List<String>, start: Int, chosen: (Int) -> Unit) = label("", 16f).apply {
+            var now = start
+            fun show() { this.text = "$first: ${options[now]}"; chosen(now) }
+            background = surface(Ui.LINE, 10f)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setOnClickListener { choose(first, options, now) { now = it; show() } }
+            show()
         }
-
-        report.put("pinned", Native.pinToFastestCore())
-        val quick = JSONObject(Native.bench(2.0))
-        report.put("mips", quick)
-        show("\nSpeed (million instructions/s):")
-        show(speedLine(quick))
-        if (longSeconds > 0) report.put("long_run", longRun(longSeconds))
-
-        val file = File(getExternalFilesDir(null), "m0-report.json")
-        file.writeText(report.toString(2))
-        report.toString().chunked(3000).forEachIndexed { i, part -> Log.i(TAG, "REPORT $i $part") }
-        show("\nDone. Saved to ${file.path}")
-        Log.i(TAG, "DONE")
-    }
-
-    private fun longRun(seconds: Int): JSONArray {
-        val power = getSystemService(PowerManager::class.java)
-        val samples = JSONArray()
-        val begin = SystemClock.elapsedRealtime()
-        show("\nLong run, $seconds s:")
-        while (true) {
-            val at = (SystemClock.elapsedRealtime() - begin) / 1000
-            if (at >= seconds) break
-            // Three modes for 5 s each, so one line about every 15 s.
-            val s = JSONObject(Native.bench(5.0)).put("at", at).put("thermal", power.currentThermalStatus)
-            samples.put(s)
-            show(String.format(Locale.US, "%4d s  heat %d  ", at, s.getInt("thermal")) + speedLine(s).trim())
+        val box = column {
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(text)
+            addView(picker("System", systems.map { it.second }, systems.size - 1) { system = systems[it].first }, size(-1, -2).apply { topMargin = dp(12) })
+            if (withSize) addView(picker("Size", SIZES.map { sizeText(it.toLong() shl 20) }, 2) { megabytes = SIZES[it] }, size(-1, -2).apply { topMargin = dp(8) })
         }
-        return samples
+        dialog(title).setView(box).setNegativeButton("Cancel") { _, _ -> cancelled() }.setOnCancelListener { cancelled() }
+            .setPositiveButton("Add") { _, _ -> then(text.text.toString().trim().ifEmpty { Library.SYSTEMS[system]!! }, system, megabytes) }.show()
     }
 
-    private fun speedLine(o: JSONObject) = String.format(
-        Locale.US, "  decode %.0f | cached %.0f | JIT model %.0f%s",
-        o.getDouble("decode_each_time"), o.getDouble("decoded_cache"), o.getDouble("jit_model"),
-        if (o.getBoolean("ok")) "" else "  WRONG RESULT",
-    )
-
-    private fun phoneInfo(): JSONObject {
-        val am = getSystemService(ActivityManager::class.java)
-        val memory = ActivityManager.MemoryInfo().also(am::getMemoryInfo)
-        val vulkan = packageManager.systemAvailableFeatures
-            .firstOrNull { it.name == PackageManager.FEATURE_VULKAN_HARDWARE_VERSION }?.version
-        return JSONObject()
-            .put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
-            .put("android", Build.VERSION.RELEASE)
-            .put("sdk", Build.VERSION.SDK_INT)
-            .put("soc", if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else Build.HARDWARE)
-            .put("abis", Build.SUPPORTED_ABIS.joinToString(","))
-            .put("ram_mb", memory.totalMem shr 20)
-            .put("gles", am.deviceConfigurationInfo.glEsVersion)
-            .put("vulkan", vulkan?.let { "${it shr 22}.${it shr 12 and 0x3FF}" } ?: "none")
-            .put("usb_host", packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST))
-    }
-
-    private fun show(line: String) {
-        Log.i(TAG, line)
-        runOnUiThread { output.append(line + "\n") }
-    }
-
-    private companion object { const val TAG = "EMU386" }
+    private companion object { val SIZES = listOf(500, 1024, 2048, 4096, 8192, 16384, 32768) }
 }

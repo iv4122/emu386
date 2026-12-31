@@ -48,6 +48,7 @@ bool get(FILE* f, const char* name, uint32_t newest, std::unique_ptr<StateIo>& o
 bool open_state(const std::string& path, File& f, std::string& error) {
     f.reset(fopen(path.c_str(), "rbe"));
     if (!f) { error = path + ": " + std::strerror(errno); return false; }
+    setvbuf(f.get(), nullptr, _IOFBF, 1 << 16);  // before the first read: Android would forget what it has read ahead
     char magic[8];
     uint32_t version;
     if (!get(f.get(), magic, sizeof magic) || std::memcmp(magic, kMagic, sizeof magic) != 0 || !get(f.get(), &version, sizeof version)) {
@@ -149,7 +150,6 @@ bool Machine::load_state(const std::string& path, std::string& error) {
     File f(nullptr, fclose);
     std::unique_ptr<StateIo> s;
     if (!open_state(path, f, error)) return false;
-    setvbuf(f.get(), nullptr, _IOFBF, 1 << 16);
 
     if (!get(f.get(), "CONF", 1, s, error)) return false;
     uint32_t mb = 0;

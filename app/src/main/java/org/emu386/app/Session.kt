@@ -1,0 +1,110 @@
+package org.emu386.app
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import java.util.TimeZone
+import java.util.concurrent.Executors
+import org.json.JSONObject
+
+/**
+ * The one running machine. It lives longer than the screen that shows it. Everything here is called on the main thread;
+ * slow work is done one after the other on another thread, and `done` is called on the main thread again.
+ */
+object Session {
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "session") }
+    private val main = Handler(Looper.getMainLooper())
+    private val held = LinkedHashSet<Int>()
+
+    /** What is running or paused in memory. */
+    var image: PcImage? = null
+        private set
+
+    private fun <T> work(done: (T) -> Unit, job: () -> T) {
+        worker.execute { val result = job(); main.post { done(result) } }
+    }
+
+    /** `resume`: go on from the saved session. The result is the reason if it did not work. */
+    fun start(context: Context, library: Library, new: PcImage, resume: Boolean, done: (String?) -> Unit) {
+        val previous = image
+        image = new
+        held.clear()
+        val assets = context.applicationContext.assets
+        work<String?>({ error -> if (error != null && image === new) image = null; done(error) }) {
+            if (previous != null) { keep(previous); Native.stop() }
+            if (!resume) new.forgetSession()
+            val second = library.find(new.second)
+            val now = System.currentTimeMillis()
+            val options = JSONObject().put("folder", new.folder.path).put("mips", new.mips)
+                .put("time", (now + TimeZone.getDefault().getOffset(now)) / 1000)
+                .put("second", second?.folder?.path ?: "")
+                .put("cd", library.medium(new.cd)?.path ?: "").put("floppy", library.medium(new.floppy)?.path ?: "")
+                .put("state", if (resume) new.state.path else "")
+            fun firmware(name: String) = assets.open("firmware/$name").use { it.readBytes() }
+            Native.start(options.toString(), firmware("bios.bin"), firmware("vgabios.bin"))
+        }
+    }
+
+    // Keeps the session in a file, so that it survives when Android ends the app.
+    private fun keep(image: PcImage): String? {
+        Native.pause(true)
+        Native.screenshot(image.preview.path)
+        return Native.saveState(image.state.path, "")
+    }
+
+    /** The app is no longer visible: the machine waits in memory, and in a file in case Android ends the app. */
+    fun suspend() {
+        val image = image ?: return
+        releaseKeys()
+        work<String?>({}) { keep(image) }
+    }
+    fun resume() {
+        if (image != null) work<Unit>({}) { Native.pause(false) }
+    }
+
+    /** Keeps the session in a file and ends the machine. If the result is not null, the machine is still there, paused. */
+    fun close(done: (String?) -> Unit) {
+        val image = image ?: return done(null)
+        releaseKeys()
+        this.image = null
+        work<String?>({ error -> if (error != null && this.image == null) this.image = image; done(error) }) { keep(image).also { if (it == null) Native.stop() } }
+    }
+
+    /** Like pulling the plug. */
+    fun switchOff(done: () -> Unit) {
+        val image = image ?: return done()
+        this.image = null
+        held.clear()
+        work<Unit>({ done() }) {
+            Native.pause(true)
+            Native.screenshot(image.preview.path)
+            Native.stop()
+            image.forgetSession()
+        }
+    }
+
+    fun insert(library: Library, drive: String, name: String, done: (String?) -> Unit) {
+        val image = image ?: return
+        work(done) {
+            val error = Native.insert(drive, library.medium(name)?.path ?: "")
+            val now = if (error == null) name else ""
+            if (drive == "cd") image.cd = now else image.floppy = now
+            image.save()
+            error
+        }
+    }
+
+    fun key(code: Int, down: Boolean) {
+        if (image == null || !(if (down) held.add(code) || true else held.remove(code))) return
+        Native.key(code, down)
+    }
+    fun releaseKeys() {
+        for (code in held.reversed()) Native.key(code, false)
+        held.clear()
+    }
+    /** Presses keys together, for example Ctrl+Alt+Del. */
+    fun combination(vararg codes: Int) {
+        for (code in codes) key(code, true)
+        main.postDelayed({ for (code in codes.reversed()) key(code, false) }, 80)
+    }
+}

@@ -19,7 +19,7 @@ if(EMU_CHECKED)
 endif()
 
 add_library(emucore STATIC
-  core/machine/machine.cpp core/machine/state.cpp core/machine/library.cpp core/disk/disk.cpp core/util/json.cpp core/util/png.cpp
+  core/machine/machine.cpp core/machine/state.cpp core/machine/runner.cpp core/machine/library.cpp core/disk/disk.cpp core/util/json.cpp core/util/png.cpp
   core/devices/pic.cpp core/devices/pit.cpp core/devices/dma.cpp core/devices/rtc.cpp core/devices/keyboard.cpp core/devices/fwcfg.cpp
   core/devices/pci.cpp core/devices/ide.cpp core/devices/floppy.cpp core/devices/vga.cpp
   core/probe_report.cpp core/bench/minicpu.cpp core/bench/corebench.cpp core/jit/jitmem_probe.cpp
@@ -31,8 +31,9 @@ endif()
 target_compile_options(emucore PRIVATE -Wall -Wextra)
 
 if(ANDROID)
-  add_library(emu386 SHARED host/android/jni.cpp)
-  target_link_libraries(emu386 PRIVATE emucore android log)
+  add_library(emu386 SHARED host/android/jni.cpp host/android/screen.cpp host/android/speedtest.cpp)
+  target_link_libraries(emu386 PRIVATE emucore android log GLESv3)
+  target_compile_options(emu386 PRIVATE -Wall -Wextra)
   add_executable(emu386-cli EXCLUDE_FROM_ALL host/desktop/emu386.cpp)  # the command-line program, see tools/phone_cli.sh
   target_link_libraries(emu386-cli PRIVATE emucore)
 else()
@@ -51,8 +52,9 @@ else()
   add_executable(test_disk tests/test_disk.cpp)
   add_executable(test_cpu tests/test_cpu.cpp)
   add_executable(test_state tests/test_state.cpp)
+  add_executable(test_runner tests/test_runner.cpp)
   add_executable(run_sst386 tests/sst386/run_sst386.cpp)
-  foreach(t test_m0 test_cpu test_disk test_state run_sst386)
+  foreach(t test_m0 test_cpu test_disk test_state test_runner run_sst386)
     target_link_libraries(${t} PRIVATE emucore Threads::Threads)
     target_compile_options(${t} PRIVATE -Wall -Wextra)
   endforeach()
@@ -63,6 +65,7 @@ else()
   add_test(NAME dos COMMAND bash ${CMAKE_SOURCE_DIR}/tests/dos/boot.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:emu386>" ${DOS_TEST})
   set(STATE_POINTS 60 CACHE STRING "How many save states test_state continues from")
   add_test(NAME state COMMAND test_state ${CMAKE_SOURCE_DIR}/images/freedos ${CMAKE_SOURCE_DIR}/firmware ${STATE_POINTS})
+  add_test(NAME runner COMMAND test_runner ${CMAKE_SOURCE_DIR}/images/freedos ${CMAKE_SOURCE_DIR}/firmware)
   add_test(NAME vga COMMAND bash ${CMAKE_SOURCE_DIR}/tests/vga/run.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:emu386>" ${DOS_TEST})
   add_test(NAME sst386 COMMAND run_sst386 ${SST386_DIR} -n ${SST386_EVERY} -v 1)
 endif()

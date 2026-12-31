@@ -1,14 +1,200 @@
+// The functions of Native.kt. One machine at a time. Functions that can fail return the reason, or null if all went well.
 #include <jni.h>
+#include <sched.h>
+#include <shared_mutex>
+#include <sys/resource.h>
 
-#include "probe_report.h"
+#include "machine/library.h"
+#include "machine/runner.h"
+#include "screen.h"
+#include "util/json.h"
+#include "util/png.h"
+
+using namespace emu;
 
 namespace {
-jstring str(JNIEnv* env, const std::string& s) { return env->NewStringUTF(s.c_str()); }
+
+std::shared_mutex mutex_;          // exclusive only while a machine is started or stopped
+std::unique_ptr<Runner> runner_;
+std::atomic<uint64_t> machine_number_ = 0;
+// One for each OpenGL thread: when the app goes from one PC to the next, the old and the new screen exist side by side.
+thread_local Screen screen_;
+thread_local uint64_t screen_number_ = 0;
+
+jstring text(JNIEnv* env, const std::string& s) { return env->NewStringUTF(s.c_str()); }
+jstring failure(JNIEnv* env, const std::string& s) { return s.empty() ? nullptr : text(env, s); }
+std::string string(JNIEnv* env, jstring s) {
+    if (!s) return "";
+    const char* c = env->GetStringUTFChars(s, nullptr);
+    std::string out = c;
+    env->ReleaseStringUTFChars(s, c);
+    return out;
+}
+std::vector<uint8_t> bytes(JNIEnv* env, jbyteArray a) {
+    std::vector<uint8_t> out(size_t(env->GetArrayLength(a)));
+    env->GetByteArrayRegion(a, 0, jsize(out.size()), reinterpret_cast<jbyte*>(out.data()));
+    return out;
 }
 
-extern "C" {
-JNIEXPORT jstring JNICALL Java_org_emu386_app_Native_device(JNIEnv* env, jobject) { return str(env, emu::device_json()); }
-JNIEXPORT jstring JNICALL Java_org_emu386_app_Native_jitMemory(JNIEnv* env, jobject) { return str(env, emu::jitmem_json()); }
-JNIEXPORT jstring JNICALL Java_org_emu386_app_Native_bench(JNIEnv* env, jobject, jdouble seconds) { return str(env, emu::bench_json(seconds)); }
-JNIEXPORT jboolean JNICALL Java_org_emu386_app_Native_pinToFastestCore(JNIEnv*, jobject) { return emu::pin_to_core(emu::fastest_core()); }
+// The machine's thread belongs on one of the fastest cores.
+void use_fast_cores() {
+    cpu_set_t fast;
+    CPU_ZERO(&fast);
+    long best = 0;
+    for (int n = 0; n < CPU_SETSIZE; n++) {
+        const std::string path = "/sys/devices/system/cpu/cpu" + std::to_string(n) + "/cpufreq/cpuinfo_max_freq";
+        FILE* f = fopen(path.c_str(), "re");
+        if (!f) { if (n >= 8) break; else continue; }
+        long khz = 0;
+        if (fscanf(f, "%ld", &khz) == 1 && khz >= best) {
+            if (khz > best) CPU_ZERO(&fast);
+            best = khz;
+            CPU_SET(n, &fast);
+        }
+        fclose(f);
+    }
+    if (best) sched_setaffinity(0, sizeof fast, &fast);
+    setpriority(PRIO_PROCESS, 0, -8);
+}
+
+std::unique_ptr<Disk> medium(const std::string& drive, const std::string& path, std::string& error) {
+    if (drive == "cd") return Disk::open(path, Disk::Changes::None, "", error);
+    return Disk::open(path, Disk::Changes::Keep, path + ".changes", error);
+}
+std::unique_ptr<Disk> hard_disk(const std::string& folder, ImageInfo& info, std::string& error) {
+    if (!load_image(folder, info, error)) return nullptr;
+    return Disk::open(info.disk_path(), Disk::Changes::Keep, info.changes_path(), error);
+}
+
+std::string start(const std::string& options, std::vector<uint8_t> bios, std::vector<uint8_t> vga_bios) {
+    std::string error;
+    Json o;
+    if (!Json::parse(options, o, error)) return error;
+    if (runner_) return "another system is still running";
+    MachineConfig c;
+    c.bios = std::move(bios);
+    c.vga_bios = std::move(vga_bios);
+    ImageInfo info, second;
+    if (!(c.hard_disk[0] = hard_disk(o.get("folder", ""), info, error))) return error;
+    if (const std::string f = o.get("second", ""); !f.empty() && !(c.hard_disk[1] = hard_disk(f, second, error))) return error;
+    if (const std::string f = o.get("cd", ""); !f.empty() && !(c.cd = medium("cd", f, error))) return error;
+    if (const std::string f = o.get("floppy", ""); !f.empty() && !(c.floppy[0] = medium("floppy", f, error))) return error;
+    c.boot = info.boot;
+    c.ram_mb = info.ram_mb;
+    c.start_time = int64_t(o.get("time", double(c.start_time)));
+    auto machine = std::make_unique<Machine>(std::move(c));
+    if (const std::string f = o.get("state", ""); !f.empty() && !machine->load_state(f, error)) return error;
+    Runner::Options r;
+    r.mips = uint32_t(o.get("mips", 0.0));
+    r.thread_start = use_fast_cores;
+    runner_ = std::make_unique<Runner>(std::move(machine), std::move(r));
+    machine_number_++;
+    return "";
+}
+
+}  // namespace
+
+#define NATIVE(type, name) extern "C" JNIEXPORT type JNICALL Java_org_emu386_app_Native_##name
+#define RUNNING(otherwise) std::shared_lock lock(mutex_); if (!runner_) return otherwise
+
+NATIVE(jstring, start)(JNIEnv* env, jobject, jstring options, jbyteArray bios, jbyteArray vga_bios) {
+    std::unique_lock lock(mutex_);
+    return failure(env, start(string(env, options), bytes(env, bios), bytes(env, vga_bios)));
+}
+NATIVE(void, stop)(JNIEnv*, jobject) {
+    std::unique_lock lock(mutex_);
+    runner_.reset();
+}
+NATIVE(void, pause)(JNIEnv*, jobject, jboolean on) { RUNNING(); runner_->pause(on); }
+NATIVE(void, reset)(JNIEnv*, jobject) { RUNNING(); runner_->post([](Machine& m) { m.request_reset(); }); }
+NATIVE(void, key)(JNIEnv*, jobject, jint code, jboolean down) {
+    RUNNING();
+    runner_->post([=](Machine& m) { m.keyboard.key(uint16_t(code), down); });
+}
+NATIVE(void, mouse)(JNIEnv*, jobject, jint dx, jint dy, jint wheel, jint buttons) {
+    RUNNING();
+    runner_->post([=](Machine& m) { m.keyboard.mouse(dx, -dy, wheel, buttons); });
+}
+NATIVE(jstring, insert)(JNIEnv* env, jobject, jstring drive, jstring path) {
+    RUNNING(text(env, "nothing is running"));
+    const std::string d = string(env, drive), p = string(env, path);
+    std::string error;
+    std::unique_ptr<Disk> disk;
+    // The old medium has to be closed first: it could be the same one.
+    if (d == "cd") runner_->set_cd(nullptr);
+    else runner_->set_floppy(0, nullptr);
+    if (!p.empty() && !(disk = medium(d, p, error))) return text(env, error);
+    if (disk && d == "cd") runner_->set_cd(std::move(disk));
+    else if (disk) runner_->set_floppy(0, std::move(disk));
+    return nullptr;
+}
+NATIVE(jstring, saveState)(JNIEnv* env, jobject, jstring path, jstring note) {
+    RUNNING(text(env, "nothing is running"));
+    const std::string p = string(env, path), n = string(env, note);
+    return failure(env, runner_->call([&](Machine& m) { std::string e; m.save_state(p, n, e); return e; }));
+}
+NATIVE(jstring, stateNote)(JNIEnv* env, jobject, jstring path) {
+    std::string note, error;
+    return Machine::state_note(string(env, path), note, error) ? text(env, note) : nullptr;
+}
+NATIVE(jstring, status)(JNIEnv* env, jobject) {
+    RUNNING(nullptr);
+    const Runner::Status s = runner_->status();
+    auto flag = [](bool b) { return b ? "true" : "false"; };
+    return text(env, std::string("{\"paused\":") + flag(s.paused) + ",\"off\":" + flag(s.off) + ",\"missing\":" + json_quote(s.missing) + ",\"mips\":" + std::to_string(s.mips) +
+                         ",\"busy\":" + std::to_string(s.busy) + ",\"guest_ms\":" + std::to_string(s.guest_ms) + ",\"read\":" + std::to_string(s.sectors_read) +
+                         ",\"written\":" + std::to_string(s.sectors_written) + ",\"resets\":" + std::to_string(s.resets) + "}");
+}
+// The screen as it is now, for the list of systems. False in the rare case that it is switched off.
+NATIVE(jboolean, screenshot)(JNIEnv* env, jobject, jstring path) {
+    RUNNING(false);
+    Frame f;
+    const uint64_t time = runner_->call([&](Machine& m) { m.vga.render(f); return m.clock.now(); });
+    (void)time;
+    if (f.width < 64) return false;
+    const auto png = encode_png(f.width, f.height, f.rgb.data());
+    return write_file(string(env, path), png.data(), png.size());
+}
+// What is on the screen in text mode, null in graphics modes. For tests and for copying text.
+NATIVE(jstring, screenText)(JNIEnv* env, jobject) {
+    RUNNING(nullptr);
+    const TextScreen t = runner_->call([](Machine& m) { return m.vga.cells(); });
+    if (t.cells.empty()) return nullptr;
+    std::string all;
+    for (const std::string& l : t.lines()) all += l + "\n";
+    return text(env, all);
+}
+
+NATIVE(jstring, createDisk)(JNIEnv* env, jobject, jstring path, jlong size) {
+    std::string error;
+    return create_empty_image(string(env, path), uint64_t(size), error) ? nullptr : text(env, error);
+}
+// Is the disk of this image usable and free? Also brings everything written to it to the storage.
+NATIVE(jstring, checkDisk)(JNIEnv* env, jobject, jstring folder) {
+    std::string error;
+    ImageInfo info;
+    const auto d = hard_disk(string(env, folder), info, error);
+    return d && d->flush() ? nullptr : text(env, error.empty() ? "can't write to the disk" : error);
+}
+// Original plus changes as one plain disk image
+NATIVE(jstring, flatten)(JNIEnv* env, jobject, jstring folder, jstring path) {
+    std::string error;
+    ImageInfo info;
+    const auto d = hard_disk(string(env, folder), info, error);
+    return d && d->save_as(string(env, path), error) ? nullptr : text(env, error);
+}
+
+NATIVE(void, screenCreate)(JNIEnv*, jobject) { screen_.create(); }
+// A different number for every picture of every machine
+NATIVE(jlong, newestPicture)(JNIEnv*, jobject) {
+    RUNNING(0);
+    return jlong(machine_number_ << 40 | runner_->newest_picture());
+}
+NATIVE(void, screenDraw)(JNIEnv*, jobject, jint width, jint height) {
+    std::shared_lock lock(mutex_);
+    if (screen_number_ != machine_number_) {
+        screen_.forget();
+        screen_number_ = machine_number_;
+    }
+    screen_.draw(runner_.get(), width, height);
 }

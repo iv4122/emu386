@@ -1,0 +1,91 @@
+#!/bin/bash
+# The M3 check: does the app on the phone do what it should? Run in Git Bash, phone unlocked. About one minute.
+# Usage: tools/phone_app.sh [no-install]
+# It works with its own images, called test-..., and deletes them at the end. Other images in the app are not touched.
+export MSYS_NO_PATHCONV=1
+cd "$(dirname "$0")/.."
+adb="${ADB:-$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe}"
+app=org.emu386.app; files=/sdcard/Android/data/$app/files; out=build/phone-app; mkdir -p $out
+failed=0
+ok() { echo "ok    $1"; }
+bad() { echo "FAIL  $1"; failed=$((failed + 1)); "$adb" exec-out screencap -p > "$out/fail-$failed.png"; }
+check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3: '$1' instead of '$2'"; fi; }
+sh() { "$adb" shell "$@"; }
+test_() { sh "am broadcast -n $app/.TestReceiver --es do $*" | sed -n '/data=/,$p' | sed 's/^.*data="//; $s/"$//'; }
+# wait_for SECONDS TEXT: until this is on the PC's screen (looks on the phone itself, which is faster)
+wait_for() { sh "n=0; while [ \$n -lt $(($1 * 5)) ]; do am broadcast -n $app/.TestReceiver --es do text | grep -qF '$2' && exit 0; sleep 0.1; n=\$((n + 1)); done; exit 1"; }
+open_() { sh "am start -W -f 0x04000000 -n $app/.MainActivity --es open $1 $2" > /dev/null; }
+line() { sh "input text '$(echo "$1" | sed 's/ /%s/g')'; input keyevent 66"; }  # types a line
+# boot IMAGE [ENTRY]: starts FreeDOS, normally with entry 4 of its menu, faster with 5 (without drivers)
+boot() { open_ "$1" "--ez fresh true"; wait_for 8 'Load FreeDOS (normal)' && sh "input text ${2:-5}; input keyevent 66" && wait_for 12 'C:\>' && sleep 0.3; }
+back() { sh "input keyevent 4; n=0; while [ \$n -lt 20 ]; do am broadcast -n $app/.TestReceiver --es do status | grep -qF '(not running)' && exit 0; sleep 0.1; n=\$((n + 1)); done; exit 1" || bad "the PC did not close"; }
+paused() { test_ list | grep -o "{[^}]*\"folder\":\"$1\"[^}]*}" | grep -o '"paused":[a-z]*' | cut -d: -f2; }
+
+[ "$1" = no-install ] || { "$adb" install -r app/build/outputs/apk/debug/app-debug.apk 2>&1 | tail -1; }
+sh "am force-stop $app; logcat -c; am start -W -n $app/.MainActivity" > /dev/null
+[ -n "$(test_ list | grep freedos-1-4)" ] || sleep 5  # the first start unpacks FreeDOS
+for i in $(test_ list | grep -o '"folder":"test-[^"]*"' | cut -d'"' -f4); do test_ delete --es image $i > /dev/null; done  # from an earlier run
+sh "rm -rf $files/check; mkdir -p $files/check"
+python tools/make_test_media.py $out && "$adb" push $out/test-floppy.img $out/test-cd.iso $files/check/ > /dev/null
+
+# --- three images: one shipped with the app, one from a .zip, one from an .img
+sh "cp $files/images/freedos-1-4/disk.img $files/check/test.img"
+check "$(test_ export --es image freedos-1-4 --es file $files/check/a.zip)" ok "export"
+check "$(test_ import --es file $files/check/a.zip)" freedos-1-4-2 "import a .zip"
+check "$(test_ duplicate --es image freedos-1-4-2)" freedos-1-4-copy "duplicate"
+check "$(test_ import --es file $files/check/test.img --es name test-c)" test-c "import an .img"
+check "$(test_ import --es file $files/check/test.img --es name test-a)" test-a "import a second time"
+check "$(test_ import --es file $files/check/test.img --es name test-b)" test-b "import a third time"
+for i in freedos-1-4-2 freedos-1-4-copy; do test_ delete --es image $i > /dev/null; done
+check "$(test_ list | grep -o '"folder"' | wc -l)" "$(($(sh ls $files/images | wc -l)))" "delete two images"
+
+# --- each one gets its own mark, then they are started in another order
+for i in a b c; do
+    boot test-$i 4 && line "cls" && line "echo THIS-IS-$i>who.txt" && line "type who.txt" && wait_for 5 "THIS-IS-$i" || bad "write a mark on test-$i"
+done
+for i in b c a; do
+    boot test-$i && line "type who.txt" && wait_for 5 "THIS-IS-$i" && ok "the chosen image starts: test-$i" || bad "start test-$i"
+done
+
+# --- the session survives: back to the list, app killed while it is away, app stopped by force
+line "cls" && line "echo half" && sh "input text 'echo%sone-'" && sleep 0.3 && back
+check "$(paused test-a)" true "back to the list pauses the PC"
+sh "am force-stop $app"; sleep 0.3
+start=$(date +%s%N); open_ test-a; wait_for 5 'C:\>echo one-' && ok "the session goes on after the app was stopped, $((($(date +%s%N) - start) / 1000000)) ms" || bad "session after a stop"
+line "two"; wait_for 5 "one-two" && ok "and the PC still works" || bad "typing after the session was restored"
+sh "input keyevent 3"; sleep 1.5; pid=$(sh pidof $app); sh "am kill $app"; sleep 0.5
+[ -n "$(sh pidof $app)" ] && [ "$(sh pidof $app)" = "$pid" ] && sh "am force-stop $app"
+open_ test-a; wait_for 5 "one-two" && ok "the session goes on after Android ended the app in the background" || bad "session after a kill"
+line "copy who.txt new.txt"; sleep 4; sh "am force-stop $app; am start -W -n $app/.MainActivity --es open test-a" > /dev/null; sleep 1.5
+sh "uiautomator dump /sdcard/Android/data/$app/files/check/ui.xml > /dev/null; cat $files/check/ui.xml" | grep -q "the hard disk is not the same as when the state was saved" && ok "an outdated session is refused with a message" || bad "outdated session"
+sh "input keyevent 4"
+boot test-a && line "type new.txt" && wait_for 5 "THIS-IS-a" && ok "what was written 4 s before the stop is on the disk" || bad "disk after a forced stop"
+back
+
+# --- floppy while running
+name=$(test_ medium --es drive floppy --es file $files/check/test-floppy.img)
+open_ test-a; wait_for 5 "THIS-IS-a"; check "$(test_ insert --es drive floppy --es name $name)" ok "insert a floppy"
+line "cls"; line "type a:hello.txt"; wait_for 10 "Hello from the floppy" && ok "read the floppy" || bad "read the floppy"
+test_ insert --es drive floppy > /dev/null; back
+
+# --- second hard disk and CD, a session with both, and the guest switches itself off
+cd=$(test_ medium --es drive cd --es file $files/check/test-cd.iso)
+test_ set --es image test-c --es name second --es value test-b > /dev/null; test_ set --es image test-c --es name cd --es value $cd > /dev/null
+boot test-c 4; line "cls"; line "type d:who.txt"; wait_for 5 "THIS-IS-b" && ok "second hard disk" || bad "second hard disk"
+line "type e:hello.txt"; wait_for 8 "Hello from the CD" && ok "read the CD" || bad "read the CD"
+line "copy c:who.txt d:from-c.txt"; sleep 0.5; back; open_ test-c; line "cls"; line "dir d:from-c.txt"; wait_for 5 "FROM-C" && ok "session with two disks and a CD" || bad "session with two disks and a CD"
+line "halt"; sh "n=0; while [ \$n -lt 110 ]; do am broadcast -n $app/.TestReceiver --es do status | grep -qF '(not running)' && exit 0; sleep 0.1; n=\$((n + 1)); done; exit 1" && ok "the PC switches itself off" || bad "switching off"
+check "$(paused test-c)" false "and is off in the list"
+
+# --- reset, export
+check "$(test_ reset --es image test-b)" ok "reset to clean"
+boot test-b && line "type who.txt" && sleep 1 && ! test_ text | grep -q THIS-IS-b && ok "the mark is gone after the reset" || bad "reset"
+back
+test_ export --es image test-c --es file $files/check/c.zip > /dev/null; new=$(test_ import --es file $files/check/c.zip)
+boot $new && line "type who.txt" && wait_for 5 "THIS-IS-c" && ok "an exported image keeps its changes" || bad "export with changes"
+back
+
+for i in test-a test-b test-c $new; do test_ delete --es image $i > /dev/null; done
+sh "rm -rf $files/check $files/media/$name $files/media/$name.changes $files/media/$cd"
+sh "logcat -d" | grep -E "FATAL EXCEPTION|E AndroidRuntime|F DEBUG" | grep -v uiautomator | head -5 > $out/crash.txt; check "$(cat $out/crash.txt)" "" "no crash"
+[ $failed = 0 ] && echo "The app: all passed" || { echo "$failed failed, pictures in $out"; exit 1; }
