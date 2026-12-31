@@ -41,7 +41,9 @@ F80 sqrt(F80 a, Env& e);
 F80 round_to_integer(F80 a, Env& e);
 F80 scale(F80 a, F80 by, Env& e);
 F80 extract(F80 a, F80& exponent, Env& e);              // returns the significand
-// Remainder of a / b. `nearest`: the IEEE kind (FPREM1). `quotient`: its low 3 bits, or -1 if the reduction is not finished yet.
+// Remainder of a / b. `nearest`: the IEEE kind (FPREM1). `quotient`: its low 3 bits, or that the reduction is not finished
+// yet, or that there is none because the result is not a number.
+constexpr int kUnfinished = -1, kNoQuotient = -2;
 F80 remainder(F80 a, F80 b, bool nearest, int& quotient, Env& e);
 enum Order { LESS, EQUAL, GREATER, UNORDERED };
 Order compare(F80 a, F80 b, bool quiet, Env& e);         // quiet: quiet NaNs are not an error

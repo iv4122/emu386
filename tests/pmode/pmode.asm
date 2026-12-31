@@ -1,35 +1,12 @@
 ; Protected mode at privilege level 0: segments, limits, faults, gates, LDT, and the way back to real mode.
 ; Prints one line per case to port E9h. A DOS .COM file, so the same program also runs in other emulators:
-; expected.txt was compared with Bochs, see tools/bochs_compare.sh. Ends with a line that starts with #.
+; pmode.txt was compared with Bochs, see tools/bochs_compare.sh. Ends with a line that starts with #.
 cpu 586                         ; NASM counts CMPXCHG as 586. Nothing newer than a 486 is used
 org 100h
 bits 16
 
-%macro CASE 1               ; prints the name. A fault prints vector, error code and place, then goes to ENDCASE
-%push case
-    mov esi, %$name
-    call puts
-    mov dword [case_at], %$code
-    mov dword [resume], %$done
-    jmp near %$code
-%$name: db %1, 0
-%$code:
-%endmacro
-%macro ENDCASE 0
-%$done:
-    mov ebp, %$end
-    jmp reset
-%$end:
-%pop
-%endmacro
-%macro SHOW 1
-    push dword %1
-    call show
-%endmacro
-%macro DESCRIPTOR 3         ; limit, access byte, flags (4 = 16-bit bytes, C = 32-bit pages...). Base is filled in at run time
-    dw (%1) & 0FFFFh, 0
-    db 0, %2, ((%3) << 4) | (((%1) >> 16) & 15), 0
-%endmacro
+%include "common.inc"
+%define BACK jmp reset
 
 start:
     cli
@@ -452,38 +429,7 @@ real:
 bits 32
 ; --- output
 
-puts:                                   ; esi: text
-    lodsb
-    test al, al
-    jz .end
-    out 0E9h, al
-    jmp puts
-.end:
-    mov al, ':'
-    out 0E9h, al
-    mov al, ' '
-    out 0E9h, al
-    ret
-
-show:                                   ; one dword from the stack, keeps all registers
-    pushad
-    push ds
-    mov ax, 10h
-    mov ds, ax
-    mov edx, [esp + 40]
-    mov ecx, 8
-.digit:
-    rol edx, 4
-    mov eax, edx
-    and eax, 15
-    mov al, [digits + eax]
-    out 0E9h, al
-    loop .digit
-    mov al, ' '
-    out 0E9h, al
-    pop ds
-    popad
-    ret 4
+    OUTPUT
 
 reset:                                  ; a clean state after every case, then on to EBP
     mov al, 10
@@ -552,8 +498,6 @@ gate16:
 
 ; --- data
 
-digits db '0123456789ABCDEF'
-fault_name db 'fault', 0
 unreal_name db '4 GB limit in real mode', 0
 align 4
 base dd 0

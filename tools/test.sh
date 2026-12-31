@@ -5,9 +5,10 @@
 # Build files go to the Linux home folder because /mnt/c is slow.
 src=$(cd "$(dirname "$0")/.." && pwd)
 out=${EMU386_BUILD:-$HOME/build/emu386}
-part=20; programs=100; dos=quick; points=8
-[ "$1" = full ] && { part=1; dos=all; points=60; }
+part=20; programs=100; dos=quick; points=8; x87=2000
+[ "$1" = full ] && { part=1; dos=all; points=60; x87=20000; }
 [ -d "${SST386_DIR:=$HOME/ext/sst386}" ] || { echo "Run tools/get_sst386.sh first."; exit 1; }
+[ -d "$HOME/ext/test386" ] || { echo "Run tools/get_test386.sh first."; exit 1; }
 [ -d "$HOME/ext/freedos" ] || { echo "Run tools/get_freedos.sh first."; exit 1; }
 mkdir -p "$out"
 one() {
@@ -15,14 +16,14 @@ one() {
     { cmake -S "$src" -B "$out/$name" -G Ninja -DSST386_DIR="$SST386_DIR" "$@" && cmake --build "$out/$name" && ctest --test-dir "$out/$name" -j 4 -V; } > "$out/$name.log" 2>&1
 }
 one x64 -DCMAKE_CXX_COMPILER=clang++ & a=$!
-one arm64 -DCMAKE_TOOLCHAIN_FILE="$src/tools/aarch64-linux.cmake" -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs -DDOS_TEST=$dos -DSTATE_POINTS=$points & b=$!
-one checked -DCMAKE_CXX_COMPILER=clang++ -DEMU_CHECKED=ON -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs -DDOS_TEST=$dos -DSTATE_POINTS=$points & c=$!
+one arm64 -DCMAKE_TOOLCHAIN_FILE="$src/tools/aarch64-linux.cmake" -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs -DDOS_TEST=$dos -DSTATE_POINTS=$points -DX87_TESTS=$x87 & b=$!
+one checked -DCMAKE_CXX_COMPILER=clang++ -DEMU_CHECKED=ON -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs -DDOS_TEST=$dos -DSTATE_POINTS=$points -DX87_TESTS=$x87 & c=$!
 rc=0
 wait $a || rc=1
 wait $b || rc=1
 wait $c || rc=1
 for n in x64 arm64 checked; do
     echo "== $n"
-    grep -E 'warning:|error:|ERROR|FAIL|random programs|saved states|finished writes|: ok |[0-9]+ files|tests passed' "$out/$n.log" || tail -20 "$out/$n.log"
+    grep -E 'warning:|error:|ERROR|FAIL|random programs|saved states|finished writes|: ok |[0-9]+ files|tests passed|x87:|lines of results|passed after' "$out/$n.log" || tail -20 "$out/$n.log"
 done
 exit $rc

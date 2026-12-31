@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs a DOS program in Bochs, an independent emulator, and shows what it writes to port E9h.
 #   tools/bochs_compare.sh PROGRAM.COM [SECONDS]     the program has to end its output with a line starting with #
-# tests/pmode/expected.txt was made this way. Bochs is used only from the outside, none of its code is in this project.
+# tests/pmode/*.txt were made this way. Bochs is used only from the outside, none of its code is in this project.
 # Needs tools/get_freedos.sh and the packages bochs, bochsbios, vgabios and mtools.
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 program=$(realpath "$1"); cd "$work" || exit 1

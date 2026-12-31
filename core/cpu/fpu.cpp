@@ -75,6 +75,8 @@ struct Op {
     // Reports what happened. False: an unmasked exception keeps the result from being stored.
     // Overflow and underflow do that only for results that go to memory.
     bool raise(bool to_memory = false) {
+        // A result for memory that is not written because it is too large or too small is not called inexact either.
+        if (to_memory && e.raised & ~e.masked & (f80::OE | f80::UE)) e.raised &= ~f80::PE;
         f.status |= e.raised;
         set_c1(e.up && e.raised & f80::PE);
         f.update_error();
@@ -87,13 +89,11 @@ struct Op {
         f.update_error();
         return e.masked & f80::IE;
     }
-    void push(F80 v) {
+    void push_anyway(F80 v) { f.top = (f.top - 1) & 7; set(0, v); }
+    void push(F80 v) {  // the end of every load. A full stack comes before whatever is wrong with the value
         if (!empty(-1)) {
-            if (!stack_fault(true)) return;
-            v = f80::kIndefinite;
-        }
-        f.top = (f.top - 1) & 7;
-        set(0, v);
+            if (stack_fault(true)) push_anyway(f80::kIndefinite);
+        } else if (raise() || !(e.raised & f80::IE)) push_anyway(v);  // a denormal number is loaded in any case
     }
     bool missing(int a) {  // for instructions with one operand, which is also where the result goes
         if (!empty(a)) return false;
@@ -188,7 +188,6 @@ struct Op {
             for (uint32_t n = 0; n < 10; n++) c.write<uint8_t>(i, i->seg, at(n), d.b[n]);
         });
     }
-    void load(F80 v) { if (raise()) push(v); }
 
     // --- the state in memory. Its layout depends on the operand size and the processor mode
     void write_environment(bool wide) {
@@ -205,10 +204,11 @@ struct Op {
         }
         for (uint32_t n = 0; n < 7; n++) wide ? write32(n * step, v[n]) : write16(n * step, uint16_t(v[n]));
     }
+    void set_control(uint16_t v) { f.control = (v & 0x1F3F) | 0x40; }
     void read_environment(bool wide) {
         uint32_t v[7];
         for (uint32_t n = 0; n < 7; n++) v[n] = wide ? read32(n * 4) : read16(n * 2);
-        f.control = uint16_t(v[0]) | 0x40;
+        set_control(uint16_t(v[0]));
         f.set_tag_word(uint16_t(v[2]));
         f.set_status_word(uint16_t(v[1]));
         if (c.prot) {
@@ -241,11 +241,11 @@ bool Op::memory() {
         case 0x20 ... 0x27: { const uint64_t v = read64(); memory_operand(sub, f80::from_double(v, false, e)); return true; }
         case 0x30 ... 0x37: { const uint16_t v = read16(); memory_operand(sub, f80::from_integer(int16_t(v))); return true; }
 
-        case 0x08: load(f80::from_float(read32(), true, e)); return true;
+        case 0x08: push(f80::from_float(read32(), true, e)); return true;
         case 0x0A: store_float<32>(false); return true;
         case 0x0B: store_float<32>(true); return true;
         case 0x0C: read_environment(wide); return true;
-        case 0x0D: f.control = read16() | 0x40; f.update_error(); return true;
+        case 0x0D: set_control(read16()); f.update_error(); return true;
         case 0x0E:
             check(wide ? 28 : 14);
             write_environment(wide);
@@ -254,10 +254,10 @@ bool Op::memory() {
             return true;
         case 0x0F: write16(0, f.control); return true;
 
-        case 0x18: load(f80::from_integer(int32_t(read32()))); return true;
+        case 0x18: push(f80::from_integer(int32_t(read32()))); return true;
         case 0x1A: store_integer<32>(false); return true;
         case 0x1B: store_integer<32>(true); return true;
-        case 0x1D: load(read80()); return true;
+        case 0x1D: push(read80()); return true;
         case 0x1F:
             check(10);
             if (empty(0)) {
@@ -270,7 +270,7 @@ bool Op::memory() {
             }
             return true;
 
-        case 0x28: load(f80::from_double(read64(), true, e)); return true;
+        case 0x28: push(f80::from_double(read64(), true, e)); return true;
         case 0x2A: store_float<64>(false); return true;
         case 0x2B: store_float<64>(true); return true;
         case 0x2C: {
@@ -291,16 +291,16 @@ bool Op::memory() {
         }
         case 0x2F: write16(0, f.status_word()); return true;
 
-        case 0x38: load(f80::from_integer(int16_t(read16()))); return true;
+        case 0x38: push(f80::from_integer(int16_t(read16()))); return true;
         case 0x3A: store_integer<16>(false); return true;
         case 0x3B: store_integer<16>(true); return true;
         case 0x3C: {
             uint8_t bcd[10];
             for (uint32_t n = 0; n < 10; n++) bcd[n] = c.read<uint8_t>(i, i->seg, at(n));
-            load(f80::from_decimal(bcd));
+            push(f80::from_decimal(bcd));
             return true;
         }
-        case 0x3D: load(f80::from_integer(int64_t(read64()))); return true;
+        case 0x3D: push(f80::from_integer(int64_t(read64()))); return true;
         case 0x3E: store_decimal(); return true;
         case 0x3F: store_integer<64>(true); return true;
         default: return false;
@@ -319,7 +319,6 @@ void Op::constant(int n) {
         {0, 0, 0, 0},
     };
     const auto& k = kConstants[n];
-    set_c1(false);
     push({k.m + (e.rounding == f80::NEAREST ? k.nearest : e.rounding == f80::UP ? k.up : 0), k.se});
 }
 
@@ -384,7 +383,8 @@ void Op::function(int n) {
     }
     const bool store = raise();
     if (n == FPREM || n == FPREM1) {
-        if (quotient < 0) set_conditions(Fpu::C2);
+        if (quotient == f80::kNoQuotient) set_c1(false);  // the others keep their old values
+        else if (quotient == f80::kUnfinished) set_conditions(Fpu::C2);
         else set_conditions((quotient & 4 ? Fpu::C0 : 0) | (quotient & 2 ? Fpu::C3 : 0) | (quotient & 1 ? Fpu::C1 : 0));
     }
     if (store) st(0) = v;
@@ -405,9 +405,8 @@ bool Op::registers() {
         case 0x08: {
             const bool gone = empty(n);
             const F80 v = st(n);
-            if (gone && !stack_fault(false)) return true;
-            if (!gone) set_c1(false);
-            push(gone ? f80::kIndefinite : v);
+            if (!gone) push(v);
+            else if (stack_fault(false)) push_anyway(f80::kIndefinite);
             return true;
         }
         case 0x09: case 0x29: case 0x39: {  // FXCH
@@ -423,7 +422,8 @@ bool Op::registers() {
         }
         case 0x0A: return n == 0;  // FNOP
         case 0x2A: case 0x2B: case 0x0B: case 0x3A: case 0x3B:  // FST FSTP
-            if (empty(0)) {
+            if (empty(0) && (op << 3 | sub) == 0x0B) set_c1(false);  // this undocumented FSTP does not complain
+            else if (empty(0)) {
                 if (!stack_fault(false)) return true;
                 set(n, f80::kIndefinite);
             } else {
@@ -458,8 +458,11 @@ bool Op::registers() {
                 case 3: f.init(); return true;
                 default: return false;
             }
-        case 0x28: f.used &= uint8_t(~(1 << slot(n))); return true;
-        case 0x38: f.used &= uint8_t(~(1 << slot(n))); pop(); return true;  // FFREEP
+        case 0x28: case 0x38:  // FFREE, and FFREEP which also pops
+            f.used &= uint8_t(~(1 << slot(n)));
+            set_c1(false);
+            if (op == 7) pop();
+            return true;
         case 0x2C: compare(st(n), empty(n), 0, true); return true;
         case 0x2D: compare(st(n), empty(n), 1, true); return true;
         case 0x3C: if (n) return false; c.r[EAX] = (c.r[EAX] & 0xFFFF0000) | f.status_word(); return true;

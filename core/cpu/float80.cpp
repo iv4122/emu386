@@ -31,6 +31,9 @@ Number unpack(F80 a) {
     return {a.sign(), std::max(a.exponent(), 1) - kBias - z, a.m << z};
 }
 
+// A denormal number with its leading 1 set has a normal encoding too, which is what every result gets.
+F80 plain(F80 a) { return {a.m, uint16_t(a.se | (a.exponent() == 0 && a.m & kTop))}; }
+
 F80 invalid(Env& e) { e.raised |= IE; return kIndefinite; }
 
 // Handles NaNs and invalid encodings. True: `out` is the result.
@@ -107,9 +110,11 @@ F80 finish(bool sign, int exp, u128 sig, Env& e, int bits = 64) {
     bool infinite;
     const u128 r = round_number(sign, exp, sig, bits, 1 - kBias, kBias, 24576, e, infinite);
     if (infinite) return infinity(sign);
-    // Still out of range after the correction: only FSCALE can do that.
-    if (exp > kBias) return infinity(sign);
-    if (exp < -kBias) return zero(sign);
+    if (exp > kBias || exp < -kBias) {  // even after the correction: only FSCALE can do that
+        e.raised |= PE;
+        e.up = exp > 0;
+        return exp > 0 ? infinity(sign) : zero(sign);
+    }
     return make(sign, exp + kBias, u64(r >> 64));
 }
 
@@ -300,9 +305,9 @@ F80 div(F80 a, F80 b, Env& e) {
     const Kind ka = kind(a), kb = kind(b);
     const bool sign = a.sign() != b.sign();
     if ((ka == INFINITE && kb == INFINITE) || (ka == ZERO && kb == ZERO)) return invalid(e);
-    if (kb == ZERO && ka != INFINITE) e.raised |= ZE;
+    if (kb == ZERO && ka != INFINITE) { e.raised |= ZE; return infinity(sign); }
     if (denormal(a, b, e)) return a;
-    if (ka == INFINITE || kb == ZERO) return infinity(sign);
+    if (ka == INFINITE) return infinity(sign);
     if (ka == ZERO || kb == INFINITE) return zero(sign);
     const Number x = unpack(a), y = unpack(b);
     const bool less = x.m < y.m;
@@ -354,11 +359,7 @@ F80 scale(F80 a, F80 by, Env& e) {
     if (kb == INFINITE && ((ka == INFINITE && by.sign()) || (ka == ZERO && !by.sign()))) return invalid(e);
     if (denormal(a, by, e)) return a;
     if (kb == INFINITE) return by.sign() ? zero(a.sign()) : infinity(a.sign());
-    if (ka == ZERO || ka == INFINITE || kb == ZERO) {
-        if (ka != DENORMAL && ka != NORMAL) return a;
-        const Number n = unpack(a);
-        return finish(n.sign, n.exp, u128(n.m) << 64, e);
-    }
+    if (ka == ZERO || ka == INFINITE || kb == ZERO) return plain(a);
     const Number n = unpack(a), s = unpack(by);
     int steps = s.exp < 0 ? 0 : s.exp > 16 ? 0x10000 : int(s.m >> (63 - s.exp));
     return finish(n.sign, n.exp + (s.sign ? -steps : steps), u128(n.m) << 64, e);
@@ -377,13 +378,15 @@ F80 extract(F80 a, F80& exponent, Env& e) {
 
 F80 remainder(F80 a, F80 b, bool nearest, int& quotient, Env& e) {
     F80 out;
-    quotient = 0;
+    quotient = kNoQuotient;
     if (nan_result(a, b, e, out)) return out;
     const Kind ka = kind(a), kb = kind(b);
     if (ka == INFINITE || kb == ZERO) return invalid(e);
-    if (denormal(a, b, e) || ka == ZERO) return a;
+    if (denormal(a, b, e)) return a;
+    quotient = 0;
+    if (ka == ZERO) return a;
+    if (kb == INFINITE) return plain(a);
     const Number x = unpack(a);
-    if (kb == INFINITE) return finish(x.sign, x.exp, u128(x.m) << 64, e);
     const Number y = unpack(b);
     const int d = x.exp - y.exp;
     if (d < -1 || (d < 0 && !nearest)) return finish(x.sign, x.exp, u128(x.m) << 64, e);
@@ -402,7 +405,7 @@ F80 remainder(F80 a, F80 b, bool nearest, int& quotient, Env& e) {
         exp = d < 64 ? y.exp : x.exp - bits;
     }
     bool sign = x.sign;
-    if (d >= 64) quotient = -1;
+    if (d >= 64) quotient = kUnfinished;
     else {
         if (nearest) {
             const u128 size = d < 0 ? u128(y.m) << 1 : y.m;  // y in units of the rest
@@ -515,8 +518,8 @@ F80 from_decimal(const uint8_t (&bcd)[10]) {
 void to_decimal(F80 a, uint8_t (&bcd)[10], Env& e) {
     constexpr int64_t kLimit = 999999999999999999;
     Env inner = e;
-    const int64_t v = to_integer(a, 64, inner), size = v < 0 ? 0 - v : v;
-    if (inner.raised & IE || size > kLimit) {
+    const int64_t v = to_integer(a, 64, inner), size = v < 0 ? int64_t(0 - u64(v)) : v;  // the smallest number stays negative
+    if (inner.raised & IE || size < 0 || size > kLimit) {
         e.raised |= IE;
         for (uint8_t& b : bcd) b = 0;
         bcd[7] = 0xC0;
@@ -629,13 +632,22 @@ F80 exp2_minus_1(F80 a, Env& e) {
     if (denormal(a, a, e) || kind(a) == ZERO) return a;
     if (kind(a) == INFINITE) return a.sign() ? negated(kOne) : a;
     const Number n = unpack(a);
-    if (n.exp >= 0) return n.m == kTop && n.exp == 0 ? (n.sign ? make(true, kBias - 1, kTop) : kOne) : a;  // outside -1..1 the result is undefined
+    if (n.exp >= 0) {  // 1 and -1 are exact, but the processor never says so. The result outside of them is undefined
+        e.raised |= PE;
+        return n.m == kTop && n.exp == 0 ? (n.sign ? make(true, kBias - 1, kTop) : kOne) : a;
+    }
     const Long y = widen(n) * kLn2;
     if (y.exp < -66) return finish(y, e);
     const u128 v = to_fixed(y);
     u128 t = kUnit;
     for (unsigned k = 34; k > 1; k--) t = n.sign ? kUnit - fixed_mul(v, t) / k : kUnit + fixed_mul(v, t) / k;
     return finish(y * from_fixed(t), e);
+}
+
+// Some results are exact, but the processor does not say so.
+F80 never_exact(F80 v, Env& e) {
+    e.raised |= kind(v) == DENORMAL ? PE | UE : PE;
+    return v;
 }
 
 F80 y_log2(F80 y, F80 x, Env& e) {
@@ -645,8 +657,7 @@ F80 y_log2(F80 y, F80 x, Env& e) {
     if (kx != ZERO && x.sign()) return invalid(e);
     if (kx == ZERO) {
         if (ky == ZERO) return invalid(e);
-        if (ky != INFINITE) e.raised |= ZE;
-        if (denormal(y, x, e)) return y;
+        if (ky != INFINITE) e.raised |= ZE;  // not together with a denormal operand
         return infinity(!y.sign());
     }
     if (kx == INFINITE) {
@@ -669,7 +680,7 @@ F80 y_log2(F80 y, F80 x, Env& e) {
     if (exact) {  // a whole number times y: may be exact, may need rounding
         const u128 p = u128(f.m) * u64(l.m >> 64);
         const int z = zeros(p);
-        return finish(f.sign != l.sign, f.exp + l.exp + 1 - z, p << z, e);
+        return never_exact(finish(f.sign != l.sign, f.exp + l.exp + 1 - z, p << z, e), e);
     }
     return finish(widen(f) * l, e);
 }
@@ -689,10 +700,13 @@ F80 y_log2_plus_1(F80 y, F80 x, Env& e) {
         return infinity(y.sign());
     }
     const Number n = unpack(x);
-    if (n.sign && n.exp >= 0) return ky == NOT_A_NUMBER ? y : x;  // 1 + x <= 0: undefined
     if (denormal(y, x, e)) return y;
     if (ky == INFINITE) return infinity(y.sign() != n.sign);
     if (ky == ZERO) return zero(y.sign() != n.sign);
+    if (n.exp >= 0) {  // more than -1..1 is undefined
+        const Number f = unpack(y);
+        if (n.sign || (n.exp == 0 && n.m == kTop)) return never_exact(n.sign ? x : finish(f.sign, f.exp, u128(f.m) << 64, e), e);
+    }
     const Long v = widen(n), s = v / (Long{false, 1, kTop128} + v);
     const u128 z = to_fixed(s * s);
     u128 t = kUnit / 59;

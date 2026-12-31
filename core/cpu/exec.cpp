@@ -676,7 +676,7 @@ template <bool Rep, class T> H(h_lods) {
     if constexpr (Rep) { REPEAT(one) } else one();
     NEXT;
 }
-template <class T> EMU_INLINE void check_port(Cpu& c, const Insn* i, u16 port) { if (EMU_UNLIKELY(c.io_sensitive())) c.check_io(i, port, sizeof(T)); }
+template <class T> EMU_INLINE void check_port(Cpu& c, const Insn* i, u16 port) { if (EMU_UNLIKELY(c.io_mapped())) c.check_io(i, port, sizeof(T)); }
 template <bool Rep, class T> H(h_ins) {
     const u32 d = stride<T>(c);
     check_port<T>(c, i, u16(c.r[EDX]));

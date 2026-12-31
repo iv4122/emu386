@@ -207,7 +207,8 @@ struct Cpu {
     bool v86() const { return eflags & F_VM; }
     uint8_t iopl() const { return eflags >> 12 & 3; }
     // CLI, STI, port access and, in virtual 8086 mode, some more are only allowed with enough I/O privilege.
-    bool io_sensitive() const { return cr0 & CR0_PE && cpl > iopl(); }
+    bool io_sensitive() const { return cr0 & CR0_PE && cpl > iopl(); }           // CLI and STI are not allowed
+    bool io_mapped() const { return cr0 & CR0_PE && (cpl > iopl() || v86()); }  // ports need the permission map
     void set_cr0(const Insn* i, uint32_t value);
     void set_cr4(const Insn* i, uint32_t value);
     void set_dr7(uint32_t value);

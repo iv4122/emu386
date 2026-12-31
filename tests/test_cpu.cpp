@@ -298,13 +298,14 @@ void models() {
     }
 }
 
-// tests/pmode/pmode.asm prints the result of about 50 protected-mode cases. The expected text comes from Bochs.
+// tests/pmode/*.asm print the results of protected-mode cases. The expected text comes from Bochs.
+bool show_output = false;
 void protected_mode(const std::string& program, const std::string& expected) {
     std::ifstream p(program, std::ios::binary), e(expected);
     const std::string code((std::istreambuf_iterator<char>(p)), {}), want((std::istreambuf_iterator<char>(e)), {});
-    CHECK(code.size() > 1000 && want.size() > 1000);
+    CHECK(code.size() > 1000 && (show_output || want.size() > 1000));
     for (bool single : {false, true}) {  // in blocks, and one freshly decoded instruction at a time
-        Machine m(2u << 20, Model::I486);
+        Machine m(2u << 20, Model::Pentium);
         std::string got;
         bool end = false;
         m.on_write = [&](uint16_t port, uint32_t v) {
@@ -319,6 +320,7 @@ void protected_mode(const std::string& program, const std::string& expected) {
             m.flush_code();
             m.step();
         }
+        if (show_output) { std::fputs(got.c_str(), stdout); return; }
         CHECK(end && !m.missing);
         std::istringstream a(got), b(want);
         for (std::string x, y; std::getline(b, y);) {
@@ -432,14 +434,17 @@ void random_programs(int seeds, int first) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    // test_cpu PMODE.COM EXPECTED.TXT [PROGRAMS [FIRST]]: with FIRST, shows the last instructions before a difference
-    if (argc < 3) { std::puts("usage: test_cpu PMODE.COM EXPECTED.TXT [PROGRAMS [FIRST]]"); return 2; }
-    verbose = argc > 4;
+    // test_cpu PMODE.COM EXPECTED.TXT LEVELS.COM EXPECTED2.TXT [PROGRAMS [FIRST]]: with FIRST, shows the last instructions
+    // before a difference. test_cpu PROGRAM.COM: shows what one of the protected-mode programs prints
+    if (argc == 2) { show_output = true; protected_mode(argv[1], ""); return 0; }
+    if (argc < 5) { std::puts("usage: test_cpu PMODE.COM EXPECTED.TXT LEVELS.COM EXPECTED2.TXT [PROGRAMS [FIRST]] | PROGRAM.COM"); return 2; }
+    verbose = argc > 6;
     directed();
     models();
     protected_mode(argv[1], argv[2]);
+    protected_mode(argv[3], argv[4]);
     guest_program();
-    random_programs(argc > 3 ? std::atoi(argv[3]) : 1500, verbose ? std::atoi(argv[4]) : 1);
+    random_programs(argc > 5 ? std::atoi(argv[5]) : 1500, verbose ? std::atoi(argv[6]) : 1);
     std::printf(failures ? "%d checks failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

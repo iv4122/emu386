@@ -288,6 +288,7 @@ void Cpu::interrupt_protected(int vector, uint32_t return_eip, const Insn* i, in
     if (!(hi & 0x8000)) fault(i, EX_NP, where);
     const uint16_t sel = uint16_t(lo >> 16);
     if (type == TASK_GATE) {
+        if (is_fault) eflags |= F_RF;  // for the state that is saved in the old task
         switch_by_selector(i, sel, Switch::INTERRUPT, return_eip, external);
         if (error >= 0) {
             Stack to{*this, nullptr, seg[SS], r[ESP], sp_mask, external, tss32 ? 4u : 2u, cpl == 3};
@@ -408,6 +409,7 @@ void Cpu::switch_task(const Insn* i, uint16_t sel, const Descriptor& d, Switch w
     tss_sel = sel;
     tss32 = to.size == 4;
     cr0 |= CR0_TS;
+    set_dr7(dr[7] & ~0x155u);  // breakpoints of the old task
     if (cr0 & CR0_PG) {
         cr3 = new_cr3;
         flush_tlb();
@@ -423,7 +425,8 @@ void Cpu::switch_task(const Insn* i, uint16_t sel, const Descriptor& d, Switch w
     } else {
         // Until each one is checked, the segments hold their selectors but can't be used.
         for (int n = 0; n < SEG_COUNT; n++) make_null(seg[n], segs[n]);
-        cpl = segs[CS] & 3;
+        // Level 3, so that a fault before SS is loaded uses the stack that the new task has for level 0.
+        cpl = 3;
         cs_limit = 0;
         update_mode();
     }
@@ -440,14 +443,16 @@ void Cpu::switch_task(const Insn* i, uint16_t sel, const Descriptor& d, Switch w
     if (!v86()) {
         const uint16_t cs = segs[CS];
         const int level = cs & 3;
+        t = stack_descriptor(i, segs[SS], level, EX_TS, external);
+        touch(i, t);
+        set_ss(t, segs[SS]);
+        cpl = level;
+        update_mode();
         if (!error_of(cs)) fault(i, EX_TS, external);
         if (!find_descriptor(i, cs, t) || !t.code() || (t.conforming() ? t.dpl() > level : t.dpl() != level)) fault(i, EX_TS, error_of(cs) | external);
         if (!t.present()) fault(i, EX_NP, error_of(cs) | external);
         touch(i, t);
         set_cs(t, cs, level, new_eip);
-        t = stack_descriptor(i, segs[SS], level, EX_TS, external);
-        touch(i, t);
-        set_ss(t, segs[SS]);
         for (int s : {ES, DS, FS, GS}) {
             const uint32_t error = error_of(segs[s]);
             if (!error) continue;

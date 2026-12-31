@@ -294,20 +294,28 @@ void Cpu::write_slow(const Insn* i, int s, uint32_t off, uint32_t v, uint32_t si
 
 // --- breakpoints of the debug registers
 
+// If an enabled breakpoint hits, DR6 also gets the others that would.
 void Cpu::watch(uint32_t la, uint32_t size, bool write) {
+    uint32_t hits = 0, enabled = 0;
     for (int n = 0; n < 4; n++) {
         const uint32_t type = dr[7] >> (16 + 4 * n) & 3, length = dr[7] >> (18 + 4 * n) & 3, bytes = length == 2 ? 8 : length + 1;
-        if (!(dr[7] >> (2 * n) & 3) || !(type == 3 || (type == 1 && write))) continue;
+        if (!(type == 3 || (type == 1 && write))) continue;
         const uint32_t from = dr[n] & ~(bytes - 1);
-        if (la < from + bytes && from < la + size) watch_hits_ |= 1u << n;
+        if (la - from >= bytes && from - la >= size) continue;
+        hits |= 1u << n;
+        if (dr[7] >> (2 * n) & 3) enabled |= 1u << n;
     }
+    if (enabled) watch_hits_ |= hits;
 }
 
 uint32_t Cpu::code_breakpoints(uint32_t la) const {
-    uint32_t hits = 0;
-    for (int n = 0; n < 4; n++)
-        if (dr[7] >> (2 * n) & 3 && !(dr[7] >> (16 + 4 * n) & 3) && dr[n] == la) hits |= 1u << n;
-    return hits;
+    uint32_t hits = 0, enabled = 0;
+    for (int n = 0; n < 4; n++) {
+        if (dr[7] >> (16 + 4 * n) & 3 || dr[n] != la) continue;
+        hits |= 1u << n;
+        if (dr[7] >> (2 * n) & 3) enabled |= 1u << n;
+    }
+    return enabled ? hits : 0;
 }
 
 void Cpu::phys_write(const Insn* i, uint32_t phys, uint32_t v, uint32_t size) {
