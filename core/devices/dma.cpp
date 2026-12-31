@@ -79,4 +79,14 @@ void Dma::io_write(uint16_t port, uint32_t value, int) {
     }
 }
 
+// --- save states
+
+void Dma::state(StateIo& s) {
+    for (Chip& c : chip_) {
+        for (Channel& h : c.ch) s(h.base_address, h.base_count, h.address, h.count, h.mode);
+        s(c.mask, c.status, c.command, c.high);
+    }
+    s(page_);
+}
+
 }  // namespace emu

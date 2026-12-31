@@ -734,4 +734,30 @@ void Ide::packet(int n) {
     }
 }
 
+// --- save states
+
+void Ide::state(StateIo& s) {
+    s(reg, read_, written_);
+    for (Channel& c : ch_) {
+        for (Drive& d : c.drive) {
+            Kind kind = d.kind;
+            s(kind);
+            s.check(kind == d.kind);
+            s(d.feature, d.count, d.lba, d.select, d.status, d.error, d.multiple, d.dma_mode, d.cylinders, d.heads, d.sectors, d.sense, d.sense_code, d.changed);
+        }
+        s(c.control, c.interrupt, c.phase, c.sector, c.left, c.block, c.packet_limit, c.bm_command, c.bm_status, c.bm_table, c.control_select, c.timer.when);
+        uint32_t at = uint32_t(c.at), end = uint32_t(c.end), total = uint32_t(c.total);
+        s(at, end, total);
+        const size_t used = std::max(end, total);  // `total` is not used by every kind of transfer
+        s.check(at <= end && used <= 64u << 20 && c.control_select < 2 && c.phase <= Phase::DmaPacket);
+        if (!s.ok) return;
+        if (c.buffer.size() < used) c.buffer.resize(used);
+        c.at = at;
+        c.end = end;
+        c.total = total;
+        s.bytes(c.buffer.data(), used);
+    }
+    if (s.loading) map();
+}
+
 }  // namespace emu

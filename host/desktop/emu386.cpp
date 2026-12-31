@@ -34,6 +34,7 @@ Options:
   --boot ORDER      c = hard disk, d = CD, a = floppy, for example "dc"
   --ram MB          memory
   --mips N          guest speed in million instructions per second (default 100)
+  --state FILE      continue from a saved state. Memory size and disks must be the same as before
   --temporary       start from the current state, but throw new changes to the hard disk away at the end
   --changes FILE    where changes to a plain .img file are kept (default: thrown away)
   --firmware DIR    folder with bios.bin and vgabios.bin
@@ -51,6 +52,7 @@ const char* const kCommands = R"(  run SECONDS            let guest time pass
   text                   print the screen
   shot FILE.png          save a picture
   fda FILE, cd FILE      change the medium ("none" = empty)
+  state FILE             save the state of the machine, to go on from there later (--state)
   status                 guest time, disk activity, CPU state
   memory ADDRESS COUNT   show guest memory, numbers in hex
   quit
@@ -203,6 +205,10 @@ bool run_command(Session& s, const std::string& line) {
         const int n = std::sscanf(rest.c_str(), "%d %d %d", &dx, &dy, &buttons);
         if (n >= 2) s.m().keyboard.mouse(dx, -dy, 0, buttons);
         result(n >= 2, rest);
+    } else if (verb == "state") {
+        std::string error;
+        const bool ok = s.m().save_state(rest, "", error);
+        result(ok, ok ? rest : error);
     } else if (verb == "text") s.print_screen();
     else if (verb == "shot") {
         Frame f;
@@ -356,7 +362,7 @@ int main(int argc, char** argv) {
         else if (a == "--bios-log") bios_log = true;
         else if (a == "--commands") commands = true;
         else if (a.rfind("--", 0) == 0) {
-            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--changes", "--firmware"};
+            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--changes", "--firmware", "--state"};
             bool known = false;
             for (const char* k : kKnown) known |= a == k;
             if (!known || n + 1 == args.size()) return fail("bad option " + a + ", see --help");
@@ -401,6 +407,7 @@ int main(int argc, char** argv) {
 
     Session s;
     s.machine = std::make_unique<Machine>(std::move(config));
+    if (!options["state"].empty() && !s.m().load_state(options["state"], error)) return fail(error);
     if (commands) {
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         for (std::string line; std::getline(std::cin, line);) {

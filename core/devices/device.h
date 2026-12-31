@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+#include "../util/state.h"
+
 namespace emu {
 
 class Machine;

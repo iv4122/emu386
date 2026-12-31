@@ -11,6 +11,7 @@ class Keyboard : public IoDevice {
 public:
     explicit Keyboard(Machine& m);
     void reset();
+    void state(StateIo& s);
 
     // From the user. Keys are named by their scan code set 1 value, extended ones as 0xE0xx, Pause as 0xE11D.
     // A key that is held down repeats by itself, as on a real keyboard.

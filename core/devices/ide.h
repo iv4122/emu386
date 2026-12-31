@@ -12,7 +12,9 @@ class Ide : public IoDevice, public PciDevice {
 public:
     explicit Ide(Machine& m);
     void reset();
+    void state(StateIo& s);
     void set_cd(std::unique_ptr<Disk> disc);  // null: no disc. Can be changed while running
+    Disk* cd() const { return disc_.get(); }
     uint64_t sectors_read() const { return read_; }
     uint64_t sectors_written() const { return written_; }
 

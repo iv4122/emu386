@@ -25,6 +25,7 @@ class Pci : public IoDevice {
 public:
     explicit Pci(Machine& m);
     void reset();
+    void state(StateIo& s);
     void attach(int slot, int function, PciDevice* d) { devices_[slot * 8 + function] = d; }
     void set_irq(int slot, int pin, bool level);  // pin 0 = INTA#
     uint32_t io_read(uint16_t port, int size) override;

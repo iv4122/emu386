@@ -137,4 +137,15 @@ void Pit::io_write(uint16_t port, uint32_t v, int) {
     if (n == 0) m_.clock.cancel(irq_);
 }
 
+// --- save states
+
+void Pit::state(StateIo& s) {
+    for (Channel& c : ch_) {
+        s(c.count, c.start, c.stopped_at, c.latch, c.status, c.mode, c.access, c.low, c.bcd, c.gate, c.loaded, c.latched, c.status_latched);
+        s(c.read_high, c.write_high);
+        s.check(c.count >= 1 && c.count <= 0x10000);
+    }
+    s(port61_, irq_.when, next_tick_);
+}
+
 }  // namespace emu

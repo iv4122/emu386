@@ -10,6 +10,7 @@ class Dma : public IoDevice {
 public:
     explicit Dma(Machine& m);
     void reset();
+    void state(StateIo& s);
     // Called by a device. Moves up to `size` bytes and returns how many; `done` tells that the count ran out.
     size_t to_memory(int channel, const uint8_t* data, size_t size, bool& done) { return move(channel, const_cast<uint8_t*>(data), size, true, done); }
     size_t from_memory(int channel, uint8_t* data, size_t size, bool& done) { return move(channel, data, size, false, done); }

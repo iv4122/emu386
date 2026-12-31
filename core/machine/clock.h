@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "../cpu/cpu.h"
+#include "../util/state.h"
 
 namespace emu {
 
@@ -58,6 +59,16 @@ public:
     }
     void skip_to(uint64_t ps) { base_ = std::max(base_, ps); }
     void set_speed(uint32_t mips) { insn_ps_ = 1000000 / mips; }
+    uint32_t speed() const { return 1000000 / insn_ps_; }
+
+    void state(StateIo& s) {
+        s(instructions_, base_, insn_ps_);
+        s.check(insn_ps_ > 0);
+    }
+    void loaded() {  // all timers have their old values again
+        next_ = Timer::kNever;
+        for (Timer* t : timers_) next_ = std::min(next_, t->when);
+    }
 
 private:
     Cpu& cpu_;

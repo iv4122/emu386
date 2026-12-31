@@ -8,6 +8,7 @@ class Pic : public IoDevice {
 public:
     explicit Pic(Machine& m);
     void reset();
+    void state(StateIo& s);
     void set(int irq, bool level);
     void pulse(int irq) { set(irq, true); set(irq, false); }
     int ack();  // the CPU accepts an interrupt: returns its vector

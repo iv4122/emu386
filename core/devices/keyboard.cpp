@@ -292,4 +292,16 @@ void Keyboard::mouse(int dx, int dy, int wheel, int buttons) {
     if (reporting_ && !full_ && !Clock::armed(timer_)) m_.clock.after(timer_, kByteTime);
 }
 
+// --- save states
+
+void Keyboard::state(StateIo& s) {
+    s(mode_, output_port_, buffer_, full_, from_mouse_, from_controller_, last_was_command_, waiting_, ram_, break_prefix_);
+    s.list(answers_);
+    s.list(kbd_);
+    s(kbd_command_, scanning_, set_, leds_, repeat_rate_, held_);
+    s.list(aux_);
+    s(aux_command_, rate_, resolution_, id_, rates_, reporting_, remote_, scaling_, wrap_, dx_, dy_, wheel_, buttons_, sent_buttons_);
+    s(timer_.when, repeat_timer_.when);
+}
+
 }  // namespace emu

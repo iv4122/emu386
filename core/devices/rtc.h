@@ -9,6 +9,7 @@ class Rtc : public IoDevice {
 public:
     explicit Rtc(Machine& m);
     void reset();
+    void state(StateIo& s);
     void set_cmos(int at, uint8_t v) { ram_[at] = v; }
     uint8_t cmos(int at) const { return ram_[at]; }
     uint32_t io_read(uint16_t port, int size) override;

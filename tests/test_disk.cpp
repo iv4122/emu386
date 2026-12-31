@@ -145,6 +145,69 @@ void killed() {
     std::printf("killed 25 times, %d finished writes checked\n", reported);
 }
 
+// Save states only fit the contents they were made with.
+void stamps() {
+    const std::string base = folder + "/stamp.img", changes = folder + "/stamp-changes";
+    CHECK(create_empty_image(base, 1024 * 1024, error));
+    const Bytes data(512, 7);
+    uint64_t first, second;
+    {
+        auto d = Disk::open(base, Mode::Keep, changes, error);
+        CHECK(d && d->id() == 0);
+        first = d->stamp();
+        CHECK(first && d->stamp() == first && d->id() == first);
+    }
+    {
+        auto d = Disk::open(base, Mode::Keep, changes, error);
+        CHECK(d && d->id() == first);
+        CHECK(d->write(0, data.data(), 512) && d->id() == 0);
+        second = d->stamp();
+        CHECK(second && second != first);
+        CHECK(d->write(512, data.data(), 512));
+    }
+    {
+        auto d = Disk::open(base, Mode::Keep, changes, error);
+        CHECK(d && d->id() == 0 && (second = d->stamp()));
+    }
+    {
+        auto d = Disk::open(base, Mode::Temporary, changes, error, folder);
+        CHECK(d && d->id() == second && d->stamp() == second);
+        CHECK(d->write(0, data.data(), 512) && d->id() == 0 && d->stamp() == 0);
+    }
+    const auto a = Disk::open(base, Mode::None, "", error), b = Disk::open(base, Mode::None, "", error);
+    CHECK(a && b && a->id() && a->id() == b->id() && a->stamp() == a->id());
+}
+
+// The phone loses power: what was flushed is there, what was not falls back to the original instead of becoming garbage.
+void power_cut() {
+    const std::string base = folder + "/power.img", changes = folder + "/power-changes", copy = folder + "/power-copy";
+    CHECK(create_empty_image(base, 4 * 1024 * 1024, error));
+    const Bytes data(512, 7), zeros(512);
+    auto sector = [&](Disk& d, uint64_t cluster) { Bytes b(512); CHECK(d.read(cluster * Disk::kCluster, b.data(), 512)); return b; };
+    auto d = Disk::open(base, Mode::Keep, changes, error);
+    CHECK(d && d->write(0, data.data(), 512) && d->dirty() && d->flush() && !d->dirty());
+    CHECK(d->write(Disk::kCluster, data.data(), 512) && d->dirty());
+    Bytes file = contents(changes);
+    CHECK(write_file(copy, file.data(), file.size()));
+    {   // only the program was killed
+        auto k = Disk::open(base, Mode::Keep, copy, error);
+        CHECK(k && sector(*k, 0) == data && sector(*k, 1) == data && k->dirty());
+    }
+    file[32]++;  // Header::boot: from before a restart
+    CHECK(write_file(copy, file.data(), file.size()));
+    {
+        auto t = Disk::open(base, Mode::Temporary, copy, error, folder);
+        CHECK(t && sector(*t, 0) == data && sector(*t, 1) == zeros);
+    }
+    for (int k = 0; k < 2; k++) {
+        auto r = Disk::open(base, Mode::Keep, copy, error);
+        CHECK(r && sector(*r, 0) == data && sector(*r, 1) == zeros);
+        CHECK(sector(*r, 2) == (k ? data : zeros));
+        CHECK(r->write(2 * Disk::kCluster, data.data(), 512) && sector(*r, 1) == zeros);
+    }
+    CHECK(d->write(Disk::kCluster + 512, data.data(), 512) && sector(*d, 1) == data);
+}
+
 void library() {
     for (const char* name : {"b", "a"}) {
         ImageInfo i;
@@ -179,6 +242,8 @@ int main() {
     folder = name;
     overlay();
     killed();
+    stamps();
+    power_cut();
     library();
     if (system(("rm -r " + folder).c_str()) != 0) return 2;
     std::printf(failures ? "%d checks failed\n" : "all passed\n", failures);

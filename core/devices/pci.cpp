@@ -115,4 +115,12 @@ void Pci::io_write(uint16_t port, uint32_t value, int size) {
     d->changed(at);
 }
 
+// --- save states
+
+void Pci::state(StateIo& s) {
+    s(host_.reg, isa_.reg, address_, reset_control_, lines_, raised_);
+    if (s.loading)
+        for (int at = 0x59; at <= 0x5F; at++) host_.changed(at);
+}
+
 }  // namespace emu

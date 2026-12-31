@@ -1,5 +1,7 @@
 #include "cpu.h"
 
+#include "../util/state.h"
+
 #include <algorithm>
 
 namespace emu {
@@ -33,6 +35,22 @@ void Cpu::reset() {
     inhibit = NOTHING;
     missing = nullptr;
     event = 0;
+    flush_code();
+    flush_tlb();
+}
+
+void Cpu::state(StateIo& s) {
+    for (int n = 0; n < 8; n++) s.wide(r[n]);
+    s.wide(eip, cr0, cr2, cr3, dr, gdtr.base, idtr.base, ldtr.base, tss.base);
+    s(gdtr.limit, idtr.limit, ldtr.limit, tss.limit, ldt_sel, tss_sel, tr);
+    for (Segment& g : seg) {
+        s.wide(g.base);
+        s(g.limit, g.sel, g.access, g.rlimit, g.wlimit);
+    }
+    s(eflags, f.res, f.cv, f.cin, f.ex, sp_mask, cs_limit, model, cpl, big, halted, shutdown, inhibit, irq_line);
+    s.check(cpl < 4 && inhibit <= TRAPS);
+    if (!s.loading) return;
+    event = 1;
     flush_code();
     flush_tlb();
 }

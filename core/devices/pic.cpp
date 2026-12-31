@@ -132,4 +132,14 @@ void Pic::io_write(uint16_t port, uint32_t value, int) {
     update();
 }
 
+// --- save states
+
+void Pic::state(StateIo& s) {
+    for (Chip& c : chip_) {
+        s(c.requests, c.in_service, c.mask, c.lines, c.level_triggered, c.base, c.lowest, c.init_step, c.needs_icw4, c.single);
+        s(c.auto_eoi, c.rotate_on_auto_eoi, c.special_mask, c.fully_nested_special, c.poll, c.read_in_service);
+        s.check(c.lowest < 8);
+    }
+}
+
 }  // namespace emu

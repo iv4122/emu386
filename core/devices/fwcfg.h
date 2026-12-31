@@ -12,6 +12,7 @@ class FwCfg : public IoDevice {
 public:
     explicit FwCfg(Machine& m);
     void reset() { selected_ = nullptr; at_ = 0; }
+    void state(StateIo& s);
     void add_file(const std::string& name, std::vector<uint8_t> data);
     uint32_t io_read(uint16_t port, int size) override;
     void io_write(uint16_t port, uint32_t value, int size) override;

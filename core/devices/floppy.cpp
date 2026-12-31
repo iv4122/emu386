@@ -99,7 +99,7 @@ uint32_t Floppy::io_read(uint16_t port, int) {
             if (result_.empty()) return 0;
             if (irq_) { irq_ = false; m_.pic.set(6, false); }
             const uint8_t v = result_[result_at_++];
-            if (result_at_ == result_.size()) result_.clear();
+            if (result_at_ == result_.size()) { result_.clear(); result_at_ = 0; }
             return v;
         }
         case 7: {
@@ -286,6 +286,19 @@ void Floppy::transfer(int kind) {
         if (done) break;
     }
     end(st1 ? 0x40 : 0, st1, st2);
+}
+
+// --- save states
+
+void Floppy::state(StateIo& s) {
+    for (Drive& d : drive_) s(d.type, d.cylinder, d.changed);
+    s(output_, rate_, busy_, irq_, sense_left_, seek_drive_, seek_status_, config_, specify_, perpendicular_, eot_, timer_.when);
+    s.list(command_);
+    s.list(result_);
+    uint32_t at = uint32_t(result_at_);
+    s(at);
+    s.check(at <= result_.size());
+    result_at_ = at;
 }
 
 }  // namespace emu

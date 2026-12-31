@@ -10,6 +10,7 @@ public:
     static constexpr uint64_t kHz = 1193182;
     explicit Pit(Machine& m);
     void reset();
+    void state(StateIo& s);
     uint32_t io_read(uint16_t port, int size) override;
     void io_write(uint16_t port, uint32_t value, int size) override;
 

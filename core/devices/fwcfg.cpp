@@ -56,4 +56,17 @@ void FwCfg::io_write(uint16_t port, uint32_t value, int) {
     at_ = 0;
 }
 
+// --- save states
+
+void FwCfg::state(StateIo& s) {
+    uint32_t number = ~0u;
+    for (auto& [n, item] : items_)
+        if (&item == selected_) number = n;
+    uint64_t at = at_;
+    s(number, at);
+    if (!s.loading) return;
+    io_write(0x510, number > 0xFFFF ? 0xFFFF : number, 2);
+    at_ = size_t(at);
+}
+
 }  // namespace emu

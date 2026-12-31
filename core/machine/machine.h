@@ -43,6 +43,16 @@ public:
     bool stopped() const { return cpu.halted && !(cpu.eflags & F_IF); }
     uint64_t resets() const { return resets_; }
 
+    // --- save states (state.cpp). Only between two calls of run_for().
+    // The state belongs to the contents the disks have now: after the guest's next write it can't be loaded any more.
+    // `note` is for the program around the machine, for example which CD was in the drive.
+    bool save_state(const std::string& path, const std::string& note, std::string& error);
+    // For a new machine with the same memory size and disks. After a failure the machine must not be used.
+    bool load_state(const std::string& path, std::string& error);
+    static bool state_note(const std::string& path, std::string& note, std::string& error);
+    uint64_t fingerprint();  // equal if two machines are in the same state, apart from their disks
+    std::array<Disk*, 5> media();  // two hard disks, CD, two floppies. Null: none
+
     void set_shadow(int block, bool read_ram, bool write_ram);  // 16 KB blocks from C0000
     void set_a20(int source, bool open);                        // opened by either the keyboard controller or port 92h
     void dma_read(uint32_t phys, void* data, size_t size);      // a device reads memory
@@ -71,6 +81,7 @@ private:
         void io_write(uint16_t port, uint32_t value, int size) override;
     };
     void reset();
+    template <class F> void sections(F&& each);
     std::vector<IoDevice*> ports_ = std::vector<IoDevice*>(0x10000, nullptr);
     std::array<uint8_t*, 16> shadow_read_{}, shadow_write_{};
     bool a20_[2] = {};

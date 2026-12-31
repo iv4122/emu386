@@ -13,7 +13,9 @@ class Floppy : public IoDevice {
 public:
     explicit Floppy(Machine& m);
     void reset();
+    void state(StateIo& s);
     void set_disk(int drive, std::unique_ptr<Disk> disk);  // null: empty drive. Can be changed while running
+    Disk* disk(int drive) const { return drive_[drive].disk.get(); }
     static int drive_type(const Disk* disk, int drive);    // as stored in CMOS: 2 = 1.2 MB, 4 = 1.44 MB, 5 = 2.88 MB, 0 = no drive
     uint32_t io_read(uint16_t port, int size) override;
     void io_write(uint16_t port, uint32_t value, int size) override;

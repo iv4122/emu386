@@ -186,4 +186,11 @@ void Rtc::io_write(uint16_t port, uint32_t value, int) {
     }
 }
 
+// --- save states
+
+void Rtc::state(StateIo& s) {
+    s(ram_, index_, pending_, offset_, seen_, timer_.when);
+    s.check(index_ < sizeof ram_);
+}
+
 }  // namespace emu

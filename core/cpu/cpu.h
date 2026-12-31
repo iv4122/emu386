@@ -26,6 +26,8 @@
 
 namespace emu {
 
+class StateIo;
+
 enum Reg : uint8_t { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI, RZERO };  // RZERO always reads as 0
 enum Seg : uint8_t { ES, CS, SS, DS, FS, GS, SEG_COUNT };
 
@@ -164,6 +166,7 @@ struct Cpu {
     Bus& bus() { return bus_; }
 
     void reset();
+    void state(StateIo& s);              // memory and decoded code are not part of it
     uint64_t run(int64_t instructions);  // returns the number executed; stops early on HLT
     uint64_t step();                     // the same for exactly one instruction (or one fault)
     void stop() { stop_ = true; event = 1; }  // makes run() return early; for devices, during a memory or port access
