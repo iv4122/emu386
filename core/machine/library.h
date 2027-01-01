@@ -1,5 +1,6 @@
 // The collection of ready-to-boot systems. Each one is a folder:
-//   machine.json   name, system, profile, memory, boot order
+//   machine.json   name, system, profile, memory, boot order, cards. Without the cards it is an image
+//                  from before there was a choice: with a VGA, and nothing else
 //   disk.img       the original hard disk, never changed
 //   changes.emu    what the guest wrote since then. Deleting it resets the system
 #pragma once
@@ -7,11 +8,31 @@
 #include <string>
 #include <vector>
 
+#include "machine.h"
+
 namespace emu {
+
+// The cards to choose from, with their names in machine.json
+template <class T> struct CardName { T card; const char* name; };
+constexpr CardName<VideoCard> kVideoCards[] = {{VideoCard::Vga, "vga"}, {VideoCard::Cirrus, "cirrus"}};
+constexpr CardName<SoundCard> kSoundCards[] = {{SoundCard::None, "none"}, {SoundCard::Sb16, "sb16"}};
+constexpr CardName<NetworkCard> kNetworkCards[] = {{NetworkCard::None, "none"}, {NetworkCard::Rtl8029, "rtl8029"}};
+template <class T, size_t N> bool find_card(const CardName<T> (&all)[N], const std::string& name, T& out) {
+    for (const auto& c : all) if (name == c.name) { out = c.card; return true; }
+    return false;
+}
+template <class T, size_t N> const char* card_name(const CardName<T> (&all)[N], T card) {
+    for (const auto& c : all) if (card == c.card) return c.name;
+    return "";
+}
+inline const char* vga_bios_file(VideoCard card) { return card == VideoCard::Cirrus ? "vgabios-cirrus.bin" : "vgabios.bin"; }
 
 struct ImageInfo {
     std::string folder, name, system, profile = "win98", disk = "disk.img", boot = "cda";
     uint32_t ram_mb = 64;
+    VideoCard video = VideoCard::Vga;
+    SoundCard sound = SoundCard::None;
+    NetworkCard network = NetworkCard::None;
     std::string disk_path() const { return folder + "/" + disk; }
     std::string changes_path() const { return folder + "/changes.emu"; }
 };

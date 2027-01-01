@@ -39,9 +39,9 @@ struct View {
     }
 };
 void press(Runner& r, uint16_t code, int ms = 30) {
-    r.post([=](Machine& m) { m.keyboard.key(code, true); });
+    r.key(code, true);
     usleep(useconds_t(ms) * 1000);
-    r.post([=](Machine& m) { m.keyboard.key(code, false); });
+    r.key(code, false);
     usleep(30000);
 }
 }  // namespace
@@ -70,6 +70,22 @@ int main(int argc, char** argv) {
         press(r, 0x1C);
         CHECK(v.wait("C:\\>", 90));
         sleep(1);
+
+        // Keys faster than fingers: Ctrl, here Shift, goes up a little later than the program says, and nothing overtakes it
+        const auto typing = Clock_::now();
+        for (uint16_t code : {0x12, 0x2E, 0x23, 0x18, 0x39}) r.key(code, true), r.key(code, false);  // echo XYZ
+        for (uint16_t code : {0x2D, 0x15, 0x2C}) r.key(0x2A, true), r.key(code, true), r.key(0x2A, false), r.key(code, false);
+        r.key(0x1C, true), r.key(0x1C, false);
+        CHECK(v.wait("echo XYZ", 5) && seconds_since(typing) > 0.04);
+        // A pause doesn't leave any key waiting: it would be missing in a saved state. (The prompt shows that Enter has arrived too.)
+        for (uint16_t code : {0x12, 0x2E, 0x23, 0x18, 0x39, 0x1E, 0x30, 0x2E}) r.key(code, true), r.key(code, false);  // echo abc
+        r.key(0x2A, true), r.key(0x20, true), r.key(0x2A, false), r.key(0x20, false), r.key(0x12, true), r.key(0x12, false);  // De
+        r.pause(true);
+        std::string screen;
+        for (const std::string& l : r.call([](Machine& m) { for (int n = 0; n < 250; n++) m.run_for(4 * kMillisecond); return m.vga.cells().lines(); })) screen += l + "\n";
+        CHECK(screen.find("C:\\>echo abcDe") != std::string::npos);
+        r.pause(false);
+        press(r, 0x1C);
 
         // The guest's clock against ours, while the guest is idle
         const auto start = Clock_::now();

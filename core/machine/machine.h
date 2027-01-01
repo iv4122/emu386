@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "../devices/audio.h"
 #include "../devices/dma.h"
 #include "../devices/floppy.h"
 #include "../devices/fwcfg.h"
@@ -15,11 +16,16 @@
 #include "../devices/pic.h"
 #include "../devices/pit.h"
 #include "../devices/rtc.h"
+#include "../devices/rtl8029.h"
+#include "../devices/sb16.h"
 #include "../devices/vga.h"
 #include "../disk/disk.h"
 #include "clock.h"
 
 namespace emu {
+
+enum class SoundCard : uint8_t { None, Sb16 };
+enum class NetworkCard : uint8_t { None, Rtl8029 };
 
 struct MachineConfig {
     uint32_t ram_mb = 64;
@@ -28,6 +34,10 @@ struct MachineConfig {
     std::vector<uint8_t> bios, vga_bios;
     int64_t start_time = 928281600;  // clock at power-on, seconds since 1970 in local time (2 June 1999)
     uint32_t mips = 100;             // guest speed that the guest clock is based on
+    VideoCard video = VideoCard::Vga;
+    SoundCard sound = SoundCard::None;
+    NetworkCard network = NetworkCard::None;
+    Nat::Options nat;
     std::function<void(char)> bios_log;
 };
 
@@ -60,6 +70,7 @@ public:
 
     // Bus
     uint8_t* page(uint32_t phys, bool write) override;
+    bool keeps_code(uint32_t phys) override { return !vga.owns(phys); }
     uint32_t mmio_read(uint32_t phys, int size) override;
     void mmio_write(uint32_t phys, uint32_t value, int size) override;
     uint32_t io_read(uint16_t port, int size) override;
@@ -96,6 +107,7 @@ private:
 public:
     SystemCpu cpu;
     Clock clock;
+    Audio audio;
     Pic pic;
     Pit pit;
     Dma dma;
@@ -107,6 +119,8 @@ public:
     Vga vga;
     FwCfg fw_cfg;
     Misc misc;
+    std::unique_ptr<Sb16> sb16;  // null: none
+    std::unique_ptr<Rtl8029> network;
 };
 
 }  // namespace emu

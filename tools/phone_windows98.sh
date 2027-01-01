@@ -27,7 +27,7 @@ desktop() {
         if [ \"\${2:-0}\" -gt 4000 ] && [ \"\$1\" -lt 12 ]; then q=\$((q + 1)); else q=0; l=\$((u - b)); fi; sleep 0.3; done; echo \$((l / 100)).\$((l / 10 % 10))") || return 1
     shot "$2"; python tests/win98/desktop.py "$out/$2.png"
 }
-shut_down() { press u; sh "sleep 2.5; input keyevent 66; n=0; while [ \$n -lt 150 ]; do am broadcast -n $app/.TestReceiver --es do status | grep -qF '(not running)' && exit 0; sleep 0.2; n=\$((n + 1)); done; exit 1"; }
+shut_down() { press u; sleep 2.2; shot before-shutdown; sh "input keyevent 66; n=0; while [ \$n -lt 150 ]; do am broadcast -n $app/.TestReceiver --es do status | grep -qF '(not running)' && exit 0; sleep 0.2; n=\$((n + 1)); done; exit 1"; }
 same() { python - "$out/$1.png" "$out/$2.png" <<'PY'
 import sys
 from PIL import Image, ImageChops
@@ -36,6 +36,8 @@ sys.exit(a.size != b.size or sum(ImageChops.difference(a, b).histogram()[40:]) >
 PY
 }
 
+# Going back to the original disk would leave an empty one if Windows was installed in the app
+[ "$(sh "du -k $files/images/$1/disk.img" | cut -f1)" -gt 10000 ] || { echo "$1 was installed in the app, this test needs an image that was made on the PC"; exit 1; }
 sh "am force-stop $app; mkdir -p $files/check; am start -W -n $app/.MainActivity" > /dev/null
 vm=$(test_ duplicate --es image "$1"); case $vm in *-copy*) ;; *) echo "can't copy $1: $vm"; exit 1;; esac
 [ "$(test_ reset --es image $vm)" = ok ] || { echo "can't reset $vm"; exit 1; }
@@ -43,6 +45,8 @@ vm=$(test_ duplicate --es image "$1"); case $vm in *-copy*) ;; *) echo "can't co
 for ((n = 1; n <= ${2:-10}; n++)); do
     open_ "--ez fresh true"
     desktop 60 start-$n && ok "start $n: desktop after $time s" || { bad "start $n"; break; }
+    gaps=$(test_ status | sed 's/.*sound_gaps.*:\([0-9]*\).*/\1/')   # Windows plays its start sound while it still loads the desktop
+    [ "$gaps" = 0 ] || bad "start $n: the sound had $gaps gaps"
     shut_down || { bad "shutdown $n"; break; }
 done
 

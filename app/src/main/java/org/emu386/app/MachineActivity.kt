@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.graphics.Color
 import android.opengl.GLSurfaceView
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.view.Choreographer
@@ -57,6 +58,7 @@ class MachineActivity : BaseActivity() {
         super.onCreate(state)
         image = library.find(intent.getStringExtra(FOLDER) ?: "") ?: return finish()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        volumeControlStream = AudioManager.STREAM_MUSIC  // the volume keys also work while it is silent
         if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         build()
         val fresh = intent.getBooleanExtra(FRESH, false)

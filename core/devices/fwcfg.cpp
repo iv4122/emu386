@@ -24,7 +24,8 @@ FwCfg::FwCfg(Machine& m) {
     text.push_back(0);
     add_file("bootorder", text);
     add_file("etc/show-boot-menu", {0});
-    add_file("vgaroms/vgabios.bin", m.config.vga_bios);
+    // A card on the PCI bus gets its BIOS by its numbers. Then the BIOS knows where on the bus the card is, and can use the linear memory.
+    add_file(m.config.video == VideoCard::Cirrus ? "pci1013,00b8.rom" : "vgaroms/vgabios.bin", m.config.vga_bios);
 }
 
 void FwCfg::add_file(const std::string& name, std::vector<uint8_t> data) {

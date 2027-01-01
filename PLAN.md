@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) on 2027-01-01. M8 (comfort) is next. Version 13, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB) is next. Version 14, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -74,9 +74,9 @@ These are cheap to design in now and expensive to add later.
 
 | Image | Made in | Contents |
 |---|---|---|
-| `freedos` | M2 | FreeDOS 1.4. Free software, so it can ship inside the app |
+| `freedos` | M2, new in M8 | FreeDOS 1.4, with the Sound Blaster set up for games. Free software, so it can ship inside the app |
 | `freedos-checkit` | M3 (done) | The `freedos` image plus the CheckIt diagnostic program, started with `checkit`. For your own use |
-| `win98-test` | M5 (done) | First working install, for development only. Replaced in M9 |
+| `win98-test` | M5, new in M8 (done) | Windows 98 SE with 800x600 in 16-bit color, sound and network drivers, for development. Replaced in M9 |
 | `win98-clean`, `win98-ready` | M9 | Windows 98 SE on the finished `win98` profile |
 | `win2000-clean`, `win2000-ready` | M12 | Windows 2000 Advanced Server SP4 (the CD provided) |
 | `winxp-clean`, `winxp-ready` | M13 | Windows XP Professional SP3 |
@@ -128,9 +128,11 @@ Not in scope: Windows Vista and later, other 64-bit systems, several guest CPUs,
 | App | Kotlin, thin UI over JNI | Only display, input, audio, files, USB permission and lifecycle |
 | CPU execution | Interpreter first, ARM64 JIT second | The interpreter stays as the correctness reference |
 | Chipset | i440FX + PIIX3 IDE/USB + PIIX4 power management | Supported by SeaBIOS, known to all three Windows versions |
-| BIOS | SeaBIOS, unmodified, and SeaVGABIOS with two small fixes in `firmware/vgabios.patch` (LGPL) | ACPI tables are ours, passed in through its table loader |
+| BIOS | SeaBIOS, unmodified, and SeaVGABIOS with small fixes in `firmware/vgabios.patch` and `firmware/vgabios-cirrus.patch` (LGPL) | ACPI tables are ours, passed in through its table loader |
 | Disk image | Raw `.img` plus a small `machine.json` (system, profile, RAM, cards). Packed as one `.zip` for copying | Raw works with other tools. Zip shrinks the empty space, so a 4-10 GB disk copies as its real contents |
-| 2D video | Standard VGA, then Cirrus GD5446 | Drivers ship with Windows |
+| 2D video | Standard VGA, or Cirrus GD5446 (M8) | Drivers ship with Windows |
+| Sound | Sound Blaster 16 with OPL3 (M8), AC'97 in M12 | Windows 98 and DOS games know it without extra drivers |
+| Cards | Chosen for each image in `machine.json` and in the settings. Images from before M8 keep the old ones | Windows only has to find new hardware when you want it to |
 | Network | NE2000-compatible PCI (RTL8029), through NAT, off by default | These Windows versions get no security updates |
 | USB | UHCI first. EHCI (USB 2.0) only if M10 shows it is needed | UHCI works in all three |
 | 3D, first | **3dfx Voodoo 2** | Games talk almost directly to the card, which suits a slow emulated CPU. One device covers Glide, early Direct3D and OpenGL games |
@@ -385,6 +387,20 @@ Passed on 2027-01-01. Code of the PC is compiled into ARM64 code, and does exact
   M11 (JIT round 2) starts here: faster devices, cheaper compiling, longer blocks.
 - **A test has to be tested.** Errors put in on purpose showed that the first random test missed 13 of 48. The better one found two real errors.
 
+### M8 results
+Passed on 2027-01-01. Windows 98 runs in 800x600 with 16-bit color, has sound, and reaches the internet through the phone.
+
+| Check | Result |
+|---|---|
+| Installation with the new cards | **The same disk on the PC and on the phone**, to the last bit |
+| Windows 98 in the app | 10 starts in a row, desktop after 5.8 to 7.3 s, no gap in the sound, disk clean |
+| Device Manager | Cirrus Logic 5446, Sound Blaster 16, Realtek RTL8029: found, no problem |
+| Sound | DOS: speaker, FM synthesizer, 8 and 16 bit. Windows: its start, a sound file, MIDI. All without a gap |
+| Network | Internet Explorer on the phone opens a page. Linux: address, names, ping, download |
+
+- **Sound needs a clock that is never late.** The speed of the guest is now corrected every millisecond. Ten times a second was not enough: the sound of the Windows start had gaps.
+- **Later:** MIDI port and recording are silent. The network has IPv4 only and accepts no connections from outside.
+
 ## 7. Speed targets
 
 | Stage | Guest speed on the phone *(estimate)* | What to expect |
@@ -466,6 +482,11 @@ CPU-Z is free, and I download it from its maker, cpuid.com, in M5 (Windows 98), 
 | **Windows 98:** it believes a BIOS that announces Plug and Play, and then does not look for the PCI bus itself | The BIOS does not announce it (M5) |
 | **Windows 98:** 32-bit programs have a data segment that grows down, so that accesses near address 0 are caught | Both kinds of segments are on the fast path (M6). The JIT needs it too |
 | **Windows 98:** the first start of every day takes longer, because it saves its registry | Time measurements say which kind of start it was; `--now` for scripts (M6) |
+| **Windows 98:** its Sound Blaster driver asks the chip for odd internal values and refuses the card if one is wrong | The card gives the answers of the real chip (M8) |
+| **Windows 98:** with a network card it asks for a network password at every start | Our images sign in without it (M8) |
+| **Windows 98:** right after its start it reacts late, and misses Ctrl if it goes up in the same moment as Esc goes down | Ctrl, Alt, Shift and Win stay down 20 ms after the last other key (M8) |
+| **Windows 98:** now and then it changes its plain desktop to the blue one with the logo | It seems to do that by itself, the tests know both (M8) |
+| **Windows 98:** an image that gets another graphics card keeps the old one in its list | Remove the old entry in Device Manager, see the README |
 | **Windows 98:** it keeps the contents of the old CD if the new one has the same header | `tools/make_cd.py` writes a checksum into the header (M5) |
 | **Real USB:** the phone runs most sticks at USB 2.0 speed, which a USB 1.1 controller can't represent | M10 targets mice, gamepads and serial adapters. Sticks use the virtual one, or EHCI later |
 | **Real USB:** webcams and audio need isochronous transfers, unproven without root | Not promised in M10 |

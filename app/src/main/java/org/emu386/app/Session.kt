@@ -41,7 +41,7 @@ object Session {
                 .put("cd", library.medium(new.cd)?.path ?: "").put("floppy", library.medium(new.floppy)?.path ?: "")
                 .put("state", if (resume) new.state.path else "")
             fun firmware(name: String) = assets.open("firmware/$name").use { it.readBytes() }
-            Native.start(options.toString(), firmware("bios.bin"), firmware("vgabios.bin"))
+            Native.start(options.toString(), firmware("bios.bin"), firmware(if (new.video == "cirrus") "vgabios-cirrus.bin" else "vgabios.bin"))
         }
     }
 

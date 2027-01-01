@@ -1,14 +1,16 @@
 #!/bin/bash
 # Installs Windows 98 SE in the emulator, from your own CD and with your own product key, and makes a ready-to-boot image of it,
-# with CPU-Z on the desktop. Takes about 20 minutes.
-#   tools/make_windows98_image.sh [--phone] [NEW_FOLDER [PICTURES]]     default: images/win98-test in the project, no pictures
+# with CPU-Z on the desktop. Takes about 15 minutes.
+#   tools/make_windows98_image.sh [--phone] [--plain] [NEW_FOLDER [PICTURES]]     default: images/win98-test in the project, no pictures
 # --phone: the emulator runs on the connected phone, about 30 minutes. First: tools/phone_cli.sh build. The result is the same disk.
+# --plain: a PC with a VGA card only, as in version 0.7. Otherwise Windows gets its drivers for the Cirrus card, the Sound Blaster 16
+# and the network card, and starts in 800x600 with 16-bit color. The network is off until you switch it on for this image.
 # By running it you accept the licence page of Windows. THE IMAGE IS PRIVATE: it contains your product key. Never publish it.
 # Needs in files/: "Windows 98 Second Edition.iso" and win98se.txt with the key. Also tools/get_cpuz.sh, a finished x64 build
 # (tools/test.sh) and the packages mtools and dosfstools.
 set -e
 src=$(cd "$(dirname "$0")/.." && pwd)
-[ "$1" = --phone ] && { phone=1; shift; }
+while :; do case $1 in --phone) phone=1; shift;; --plain) plain=1; shift;; *) break;; esac; done
 out=${1:-$src/images/win98-test}; pictures=$2
 emu=${EMU386:-$HOME/build/emu386/x64/emu386}
 files=${FILES:-$src/files}
@@ -38,6 +40,9 @@ else
 fi
 put "$files/Windows 98 Second Edition.iso" cd.iso
 put "${CPUZ_DIR:-$HOME/ext/cpuz}/cpuz98.iso" cpuz98.iso
+sed 's/$/\r/' "$src/tools/windows/settings98.vbs" > "$work/settings.vbs"
+python3 -I "$src/tools/make_cd.py" "$work/new.iso" SETTINGS "$work/settings.vbs" > /dev/null
+put "$work/new.iso" settings.iso
 
 # Prints the product key once, for the emulator only. It is never shown, stored or photographed.
 key() { python3 -I -c '
@@ -77,11 +82,13 @@ steps() {
     picture first-start; printf '%s\n' "key alt+w" "run 1" "key alt+c" "run 5" "cd cpuz98.iso" "run 5"
     printf '%s\n' "key win+r" "run 2" 'type d:\\install.vbs\n' "run 5"
     picture cpu-z; printf '%s\n' "run 10" "idle 60" "cd none" "run 1"
+    [ -n "$plain" ] || printf '%s\n' "cd settings.iso" "run 5" "key win+r" "run 2" 'type d:\\settings.vbs\n' "run 5" "idle 60" "cd none" "run 1"
     picture desktop; printf '%s\n' "key ctrl+esc" "run 1" "type u" "run 2"
     picture shutdown; printf '%s\n' "key enter" "off 90" "status"
 }
+hardware="--video cirrus --sound sb16 --network rtl8029"; [ -z "$plain" ] || hardware="--video vga --sound none"
 emulator new vm 4096 "Windows 98 SE" win98 < /dev/null
-steps | emulator vm --cd cd.iso --boot dc --firmware "$firmware" --commands > "$work/log" 2>&1 || failed=1
+steps | emulator vm --cd cd.iso --boot dc $hardware --firmware "$firmware" --commands > "$work/log" 2>&1 || failed=1
 fetch pictures
 [ "$pictures" = "$work/pictures" ] || cp "$work/pictures/"* "$pictures/"
 [ -z "$failed" ] || { grep -v '^ok$' "$work/log" | tail -30; echo "Setup did not get to the end. Last picture: $(ls "$pictures" | tail -1)"; exit 1; }
@@ -96,4 +103,5 @@ done
 mkdir -p "$out"
 cp --sparse=always "$work/disk.img" "$out/disk.img"
 cp "$work/vm/machine.json" "$out/"
+[ -z "$plain" ] || sed -i 's/"video": "cirrus"/"video": "vga"/; s/"sound": "sb16"/"sound": "none"/' "$out/machine.json"
 echo "Made $out. Check it with tests/win98/boots.sh"

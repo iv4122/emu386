@@ -27,16 +27,21 @@ bool load_image(const std::string& folder, ImageInfo& out, std::string& error) {
     out.disk = j.get("disk", out.disk);
     out.boot = j.get("boot", out.boot);
     const double ram = j.get("ram_mb", 64.0);
+    const std::string video = j.get("video", "vga"), sound = j.get("sound", "none"), network = j.get("network", "none");
     if (out.profile != "win98") { error = path + ": this version only has the machine profile win98"; return false; }
     if (!(ram >= 2 && ram <= 1024)) { error = path + ": ram_mb must be 2 to 1024"; return false; }
     if (out.disk.empty() || out.disk.find('/') != std::string::npos) { error = path + ": disk must be a file in the same folder"; return false; }
+    if (!find_card(kVideoCards, video, out.video)) { error = path + ": unknown graphics card " + video; return false; }
+    if (!find_card(kSoundCards, sound, out.sound)) { error = path + ": unknown sound card " + sound; return false; }
+    if (!find_card(kNetworkCards, network, out.network)) { error = path + ": unknown network card " + network; return false; }
     out.ram_mb = uint32_t(ram);
     return true;
 }
 
 bool save_image(const ImageInfo& i, std::string& error) {
     const std::string text = "{\n  \"name\": " + json_quote(i.name) + ",\n  \"system\": " + json_quote(i.system) + ",\n  \"profile\": " + json_quote(i.profile) +
-                             ",\n  \"disk\": " + json_quote(i.disk) + ",\n  \"boot\": " + json_quote(i.boot) + ",\n  \"ram_mb\": " + std::to_string(i.ram_mb) + "\n}\n";
+                             ",\n  \"disk\": " + json_quote(i.disk) + ",\n  \"boot\": " + json_quote(i.boot) + ",\n  \"ram_mb\": " + std::to_string(i.ram_mb) +
+                             ",\n  \"video\": \"" + card_name(kVideoCards, i.video) + "\",\n  \"sound\": \"" + card_name(kSoundCards, i.sound) + "\",\n  \"network\": \"" + card_name(kNetworkCards, i.network) + "\"\n}\n";
     if (write_file(i.folder + "/machine.json", text.data(), text.size())) return true;
     error = i.folder + "/machine.json: " + std::strerror(errno);
     return false;

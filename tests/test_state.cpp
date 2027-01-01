@@ -1,5 +1,5 @@
 // Save states: a session that is saved, closed and continued in a new machine must end exactly like one that was never
-// interrupted. test_state IMAGE_FOLDER FIRMWARE_FOLDER [POINTS]
+// interrupted. test_state IMAGE_FOLDER FIRMWARE_FOLDER [POINTS [new]]     new: with the Cirrus, sound and network cards
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +20,7 @@ int failures = 0;
 #define CHECK(x) do { if (!(x)) { failures++; std::printf("FAIL line %d: %s %s\n", __LINE__, #x, error.c_str()); } } while (0)
 
 std::string error, folder, image, firmware;
+bool new_cards = false;
 
 // Starts FreeDOS, writes to the hard disk and the floppy, plays with the mouse and changes the video mode.
 struct Event { uint32_t ms; const char* text; };
@@ -34,10 +35,11 @@ std::unique_ptr<Disk> open_disk(const std::string& base, const std::string& chan
     if (!d) { std::printf("FAIL: %s\n", error.c_str()); exit(1); }
     return d;
 }
-std::unique_ptr<Machine> machine(const std::string& changes, uint32_t ram = 0) {
+std::unique_ptr<Machine> machine(const std::string& changes, uint32_t ram = 0, bool cards = new_cards) {
     MachineConfig c;
     ImageInfo info;
-    if (!load_image(image, info, error) || !read_file(firmware + "/bios.bin", c.bios) || !read_file(firmware + "/vgabios.bin", c.vga_bios)) {
+    if (cards) { c.video = VideoCard::Cirrus; c.sound = SoundCard::Sb16; c.network = NetworkCard::Rtl8029; }
+    if (!load_image(image, info, error) || !read_file(firmware + "/bios.bin", c.bios) || !read_file(firmware + "/" + vga_bios_file(c.video), c.vga_bios)) {
         std::printf("FAIL: %s\n", error.c_str());
         exit(1);
     }
@@ -99,6 +101,7 @@ void refused(const std::string& path) {
     copy(path + ".hd", path + "-w.hd");
     copy(path + ".fd", path + "-w.fd");
     { auto m = machine(path + "-w", 32); CHECK(!m->load_state(path, error) && error.find("64 MB") != std::string::npos); }
+    { auto m = machine(path + "-w", 0, !new_cards); CHECK(!m->load_state(path, error) && error.find("cards") != std::string::npos); }
     {   // the guest wrote something after the state was saved
         auto m = machine(path + "-w");
         uint8_t sector[512] = {};
@@ -132,7 +135,7 @@ int run(int points) {
     const uint32_t every = kEnd / kStep / uint32_t(points) * kStep;
     std::vector<uint32_t> saved;
     for (uint32_t ms = 0; ms < kEnd; ms += kStep) {
-        if (ms % every == every / 2) {
+        if (ms % every == every / 2 / kStep * kStep) {
             const std::string path = folder + "/" + std::to_string(ms);
             CHECK(m->save_state(path, "note " + std::to_string(ms), error));
             for (const char* e : {".hd", ".fd"}) copy(folder + "/main" + e, path + e);
@@ -141,6 +144,7 @@ int run(int points) {
         step(*m, ms);
     }
     CHECK(on_screen(*m, "del x.txt"));
+    CHECK(saved.size() >= size_t(points));
     const End want{m->fingerprint(), contents(*m)};
     m.reset();
 
@@ -176,6 +180,7 @@ int main(int argc, char** argv) {
     if (argc < 3) return 2;
     image = argv[1];
     firmware = argv[2];
+    new_cards = argc > 4;
     char name[] = "/tmp/test_state-XXXXXX";
     if (!mkdtemp(name)) return 2;
     folder = name;

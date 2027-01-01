@@ -16,6 +16,8 @@ public:
         (void)write;
         return phys < ram_.size() ? ram_.data() + phys : nullptr;
     }
+    // May decoded code from this page be kept? Not if the page can change its contents without being written to.
+    virtual bool keeps_code(uint32_t phys) { (void)phys; return true; }
     virtual uint32_t mmio_read(uint32_t phys, int size) { (void)phys; (void)size; return ~0u; }
     virtual void mmio_write(uint32_t phys, uint32_t value, int size) { (void)phys; (void)value; (void)size; }
 

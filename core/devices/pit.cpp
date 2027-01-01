@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "../machine/machine.h"
 
 namespace emu {
@@ -100,6 +102,7 @@ uint32_t Pit::io_read(uint16_t port, int) {
 }
 
 void Pit::io_write(uint16_t port, uint32_t v, int) {
+    if (port == 0x61 || port == 0x42 || (port == 0x43 && v >> 6 == 2)) m_.audio.update();
     if (port == 0x61) {
         port61_ = uint8_t(v & 0x0F);
         set_gate(ch_[2], v & 1);
@@ -135,6 +138,31 @@ void Pit::io_write(uint16_t port, uint32_t v, int) {
     c.bcd = v & 1;
     c.loaded = c.latched = c.status_latched = c.read_high = c.write_high = false;
     if (n == 0) m_.clock.cancel(irq_);
+}
+
+// Channel 2 switches the speaker on and off. Each sample is the average level during its time, which also gives the right
+// result for programs that play recorded sound with pulses of different length.
+void Pit::speaker(uint64_t first, int count, int32_t* to) const {
+    constexpr int32_t kLoud = 10000;
+    if (!(port61_ & 2)) return;
+    const Channel& c = ch_[2];
+    const uint64_t period = uint64_t(c.count) << 8, high = uint64_t((c.count + 1) / 2) << 8, start = c.start << 8;  // 1/256 ticks
+    const bool wave = c.loaded && c.gate && c.mode == 3, pulse = c.loaded && c.gate && c.mode <= 1;
+    const auto high_until = [&](uint64_t at) {  // for how much time the output was high since the start
+        const uint64_t since = at > start ? at - start : 0;
+        if (wave) return since / period * high + std::min(since % period, high);
+        return since > period ? since - period : 0;
+    };
+    const auto place = [](uint64_t n) { return n / Audio::kRate * (kHz << 8) + n % Audio::kRate * (kHz << 8) / Audio::kRate; };
+    for (int n = 0; n < count; n++) {
+        int32_t v = output(c) ? kLoud : 0;
+        if (wave || pulse) {
+            const uint64_t from = place(first + uint64_t(n)), until = place(first + uint64_t(n) + 1);
+            v = int32_t((high_until(until) - high_until(from)) * uint64_t(kLoud) / (until - from));
+        }
+        to[2 * n] += v;
+        to[2 * n + 1] += v;
+    }
 }
 
 // --- save states

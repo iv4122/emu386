@@ -57,7 +57,7 @@ run 5
 END
 
 # Start without a JEMM memory manager: faster, and few programs need one. Entry 4 becomes the normal way to start:
-# DOS in high memory, power saving, mouse and CD drive.
+# DOS in high memory, power saving, mouse and CD drive. BLASTER tells games where the Sound Blaster is.
 "$emu" save "$work/freedos" "$work/disk.img"
 part="$work/disk.img@@32256"   # the partition starts at sector 63
 mcopy -i "$part" ::FDCONFIG.SYS ::FDAUTO.BAT "$work/"
@@ -71,7 +71,7 @@ def edit(name, changes):
         assert n == 1, (name, old, n)
     open(path, "w", encoding="cp858", newline="").write(text)
 edit("FDCONFIG.SYS", [(r"^MENUDEFAULT=[^\r]*", "MENUDEFAULT=4,3"), (r"^MENU 4 [^\r]*", "MENU 4 - Load FreeDOS (normal)"), (r"^123\?DOS=HIGH", "1234?DOS=HIGH")])
-edit("FDAUTO.BAT", [(r"^:DOSLOW\r\n.*?^goto CONFIGS", ":DOSLOW\nfdapm APMDOS\nctmouse\nif exist %DOSDIR%\\BIN\\CDROM.BAT call %DOSDIR%\\BIN\\CDROM.BAT\ngoto CONFIGS")])
+edit("FDAUTO.BAT", [(r"^:DOSLOW\r\n.*?^goto CONFIGS", ":DOSLOW\nset BLASTER=A220 I5 D1 H5 T6\nfdapm APMDOS\nctmouse\nif exist %DOSDIR%\\BIN\\CDROM.BAT call %DOSDIR%\\BIN\\CDROM.BAT\ngoto CONFIGS")])
 END
 mcopy -o -i "$part" "$work/FDCONFIG.SYS" "$work/FDAUTO.BAT" ::
 

@@ -1,5 +1,7 @@
 #include "../machine/machine.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace emu {
@@ -21,7 +23,17 @@ uint8_t rotate_right(uint8_t v, int n) { return uint8_t(v >> n | v << (8 - n)); 
 
 }  // namespace
 
-Vga::Vga(Machine& m) : m_(m) { m.map_io(this, 0x3B0, 0x30); }
+Vga::Vga(Machine& m, VideoCard card) : m_(m), card_(card), blitter_(nullptr, kCirrusMemory) {
+    m.map_io(this, 0x3B0, 0x30);
+    memory_size_ = cirrus() ? kCirrusMemory : 256 * 1024;
+    memory_.resize(memory_size_ + kSpare);
+    blitter_.move_to(memory_.data());
+    if (!cirrus()) return;
+    identify(0x1013, 0x00B8, 0x030000, 0);
+    allow(0x10, 0u - kLinearSize, 4);
+    allow(0x14, 0xFFFFF000, 4);
+    m.pci.attach(2, 0, this);
+}
 
 void Vga::reset() {
     misc_ = 0;
@@ -33,6 +45,7 @@ void Vga::reset() {
     dac_mask_ = 0xFF;
     attr_data_ = false;
     version_++;
+    if (cirrus()) reset_cirrus();
 }
 
 // --- memory
@@ -49,10 +62,23 @@ bool Vga::window(uint32_t& at) const {
 
 uint8_t Vga::read_byte(uint32_t at) {
     if (!window(at)) return 0xFF;
+    if (!cirrus()) return read_planes(at);
+    at = bank(at);
+    return packed() && seq_[4] & 8 ? read_packed(at) : read_planes(at);
+}
+void Vga::write_byte(uint32_t at, uint8_t v) {
+    if (!window(at)) return;
+    if (!cirrus()) return write_planes(at, v);
+    at = bank(at);
+    if (packed() && seq_[4] & 8) write_packed(at, v);
+    else write_planes(at, v);
+}
+
+uint8_t Vga::read_planes(uint32_t at) {
     int plane = gc_[4] & 3;
     if (seq_[4] & 8) { plane = at & 3; at &= ~3u; }                                            // 256 colors, 4 planes in a row
     else if (gc_[5] & 0x10) { plane = (plane & 2) | (at & 1); at = (at & ~1u) | (gc_[6] & 2 ? !(misc_ & 0x20) : 0); }  // odd and even planes
-    std::memcpy(latch_, &memory_[(at & 0xFFFF) * 4], 4);
+    std::memcpy(latch_, &memory_[(at & cell_mask()) * 4], 4);
     if (!(gc_[5] & 8)) return latch_[plane];
     uint8_t same = 0xFF;  // read mode 1: which pixels have the color to compare
     for (int p = 0; p < 4; p++)
@@ -60,12 +86,11 @@ uint8_t Vga::read_byte(uint32_t at) {
     return same;
 }
 
-void Vga::write_byte(uint32_t at, uint8_t v) {
-    if (!window(at)) return;
+void Vga::write_planes(uint32_t at, uint8_t v) {
     uint8_t planes = seq_[2] & 15;
     if (seq_[4] & 8) { planes &= uint8_t(1 << (at & 3)); at &= ~3u; }
     else if (!(seq_[4] & 4)) { planes &= at & 1 ? 0xA : 5; at = (at & ~1u) | (gc_[6] & 2 ? !(misc_ & 0x20) : 0); }
-    uint8_t* cell = &memory_[(at & 0xFFFF) * 4];
+    uint8_t* cell = &memory_[(at & cell_mask()) * 4];
     const int mode = gc_[5] & 3;
     if (mode == 1) {
         for (int p = 0; p < 4; p++) if (planes >> p & 1) cell[p] = latch_[p];
@@ -89,21 +114,33 @@ void Vga::write_byte(uint32_t at, uint8_t v) {
     }
 }
 
-uint32_t Vga::memory_read(uint32_t at, int size) {
+uint32_t Vga::memory_read(uint32_t phys, int size) {
     uint32_t v = 0;
-    for (int n = 0; n < size; n++) v |= uint32_t(read_byte(at + uint32_t(n))) << (8 * n);
+    if (phys - 0xA0000 >= 0x20000) return card_read(phys, size);
+    for (int n = 0; n < size; n++) v |= uint32_t(read_byte(phys - 0xA0000 + uint32_t(n))) << (8 * n);
     return v;
 }
-void Vga::memory_write(uint32_t at, uint32_t value, int size) {
+void Vga::memory_write(uint32_t phys, uint32_t value, int size) {
     version_++;
-    for (int n = 0; n < size; n++) write_byte(at + uint32_t(n), uint8_t(value >> (8 * n)));
+    if (phys - 0xA0000 >= 0x20000) return card_write(phys, value, size);
+    if (register_window(phys - 0xA0000)) return blit_registers(phys & 0xFF, value, size);
+    if (feeds_blitter(false)) return blitter_data(value, size);
+    for (int n = 0; n < size; n++) write_byte(phys - 0xA0000 + uint32_t(n), uint8_t(value >> (8 * n)));
 }
 
 // --- ports
 
+uint64_t Vga::dot_clock() const {
+    if (cirrus()) {
+        const int n = misc_ >> 2 & 3, multiplier = seq_[0x0B + n] & 0x7F, divider = seq_[0x1B + n] >> 1;
+        if (multiplier && divider) return uint64_t(14318 * multiplier / divider) >> (seq_[0x1B + n] & 1);
+    }
+    return misc_ & 4 ? 28322 : 25175;
+}
+
 // Input status 1: is the beam outside the picture, or in the vertical retrace?
 uint8_t Vga::status() const {
-    const uint64_t clock = misc_ & 4 ? 28322 : 25175;  // kHz
+    const uint64_t clock = dot_clock();
     const uint64_t dots = uint64_t(crtc_[0] + 5) * uint64_t(char_width()) * (seq_[1] & 8 ? 2 : 1);
     const uint64_t lines = uint64_t(crtc_[6] | (crtc_[7] & 1) << 8 | (crtc_[7] & 0x20) << 4) + 2;
     const uint64_t dot = m_.clock.now() * clock / 1000000 % (dots * lines);
@@ -115,6 +152,8 @@ uint8_t Vga::status() const {
 
 uint32_t Vga::io_read(uint16_t port, int) {
     const bool color = misc_ & 1;
+    uint8_t value;
+    if (cirrus() && read_extension(port, value)) return value;
     switch (port) {
         case 0x3C0: return attr_index_;
         case 0x3C1: return attr_[attr_index_ & 31];
@@ -143,6 +182,7 @@ void Vga::io_write(uint16_t port, uint32_t value, int) {
     const uint8_t v = uint8_t(value);
     const bool color = misc_ & 1;
     version_++;
+    if (cirrus() && write_extension(port, v)) return settle();
     switch (port) {
         case 0x3C0:
             if (!attr_data_) attr_index_ = v & 0x3F;
@@ -170,20 +210,48 @@ void Vga::io_write(uint16_t port, uint32_t value, int) {
             crtc_[crtc_index_] = v;
             break;
     }
+    if (cirrus()) settle();
+}
+
+std::string Vga::describe() const {
+    std::string out;
+    char text[96];
+    auto list = [&](const char* name, const uint8_t* v, int count) {
+        for (int n = 0; n < count; n++) {
+            if (n % 16 == 0) { std::snprintf(text, sizeof text, "%s%s%02X:", n ? "\n" : "", name, n); out += text; }
+            std::snprintf(text, sizeof text, " %02X", v[n]);
+            out += text;
+        }
+        out += '\n';
+    };
+    const bool more = cirrus();
+    list("SR", seq_, more ? 32 : 8);
+    list("CR", crtc_, more ? 48 : 32);
+    list("GR", gc_, more ? 64 : 16);
+    list("AR", attr_, 32);
+    list("colors ", dac_, 64);
+    std::snprintf(text, sizeof text, "misc %02X, attribute index %02X, DAC mask %02X, pixel format %02X", misc_, attr_index_, dac_mask_, hidden_dac_);
+    out += text;
+    std::snprintf(text, sizeof text, "\npointer %d,%d, areas at %08X and %08X, blitter %s\nmemory in use (KB):", pointer_x_, pointer_y_, linear_, registers_, blitter_.waiting() ? "waits" : "free");
+    out += text;
+    for (uint32_t at = 0, from = ~0u; at <= memory_size_; at += 16384) {
+        const bool used = at < memory_size_ && std::any_of(&memory_[at], &memory_[at] + 16384, [](uint8_t b) { return b != 0; });
+        if (used && from == ~0u) from = at;
+        if (!used && from != ~0u) { out += " " + std::to_string(from / 1024) + "-" + std::to_string(at / 1024); from = ~0u; }
+    }
+    return out + "\n";
 }
 
 // --- picture
 
 uint32_t VgaPicture::cell_address(uint32_t counter) const {
     if (crtc_[0x14] & 0x40) return (counter << 2 | (counter >> 14 & 3)) & 0xFFFF;
-    if (crtc_[0x17] & 0x40) return counter & 0xFFFF;
+    if (crtc_[0x17] & 0x40) return counter & cell_mask();
     return (counter << 1 | (counter >> (crtc_[0x17] & 0x20 ? 15 : 13) & 1)) & 0xFFFF;
 }
 
 uint32_t VgaPicture::palette(uint8_t index) const {
-    const uint8_t* c = &dac_[(index & dac_mask_) * 3];
-    auto wide = [](uint8_t v) { return uint32_t(v << 2 | v >> 4); };
-    return wide(c[0]) | wide(c[1]) << 8 | wide(c[2]) << 16;
+    return dac_color(&dac_[(index & dac_mask_) * 3]);
 }
 
 uint32_t VgaPicture::color(int n) const {
@@ -195,6 +263,12 @@ uint32_t VgaPicture::color(int n) const {
 void Vga::render(Frame& out) const { VgaPicture::render(out, m_.clock.now()); }
 
 void VgaPicture::render(Frame& out, uint64_t now) const {
+    if (packed()) render_packed(out);
+    else render_vga(out, now);
+    if (seq_[0x12] & 1 && !text_mode()) draw_pointer(out);
+}
+
+void VgaPicture::render_vga(Frame& out, uint64_t now) const {
     const bool text = text_mode(), wide256 = !text && gc_[5] & 0x40, cga = !text && !wide256 && gc_[5] & 0x20;
     const int columns = crtc_[1] + 1, cell = text ? char_width() : wide256 ? 4 : 8;
     const int width = columns * cell, height = visible_lines();
@@ -206,7 +280,7 @@ void VgaPicture::render(Frame& out, uint64_t now) const {
     uint32_t colors[16];
     for (int n = 0; n < 16; n++) colors[n] = color(n);
     const int row_height = (crtc_[9] & 31) + 1, repeat = crtc_[9] & 0x80 ? 2 : 1;
-    const int split = crtc_[0x18] | (crtc_[7] & 0x10) << 4 | (crtc_[9] & 0x40) << 3;
+    const int last = split();
     const uint32_t pitch = crtc_[0x13] * 2u;
     const uint64_t blink = blink_phase(now);
     const uint32_t cursor = uint32_t(crtc_[0x0E]) << 8 | crtc_[0x0F];
@@ -259,7 +333,7 @@ void VgaPicture::render(Frame& out, uint64_t now) const {
             *rgb++ = uint8_t(c >> 8);
             *rgb++ = uint8_t(c >> 16);
         }
-        if (y == split) {
+        if (y == last) {
             row = 0;
             scan = 0;
             if (attr_[0x10] & 0x20) pan = 0;
@@ -304,9 +378,29 @@ std::string TextScreen::utf8(uint8_t c) { std::string s; add_utf8(s, c); return 
 // --- save states
 
 void Vga::state(StateIo& s) {
-    s.bytes(memory_.data(), memory_.size());
-    s(latch_, misc_, seq_, crtc_, gc_, attr_, dac_, seq_index_, crtc_index_, gc_index_, attr_index_, feature_, dac_mask_, dac_state_, dac_read_, dac_write_, attr_data_);
-    s.check(seq_index_ < 8 && crtc_index_ < 32 && gc_index_ < 16 && dac_read_ < 768 && dac_write_ < 768);
+    if (s.loading && s.version < 2) {  // only a standard VGA
+        s.check(!cirrus());
+        if (!s.ok) return;
+        uint8_t seq[8], crtc[32], gc[16], latch[4];
+        s.bytes(memory_.data(), 256 * 1024);
+        s(latch, misc_, seq, crtc, gc, attr_, dac_, seq_index_, crtc_index_, gc_index_, attr_index_, feature_, dac_mask_, dac_state_, dac_read_, dac_write_, attr_data_);
+        std::memcpy(latch_, latch, sizeof latch);
+        std::memcpy(seq_, seq, sizeof seq);
+        std::memcpy(crtc_, crtc, sizeof crtc);
+        std::memcpy(gc_, gc, sizeof gc);
+    } else {
+        uint32_t used = memory_size_;  // without the empty end
+        while (!s.loading && used && !memory_[used - 1]) used--;
+        s(used);
+        s.check(used <= memory_size_);
+        if (!s.ok) return;
+        if (s.loading) std::fill(memory_.begin() + used, memory_.end(), uint8_t(0));
+        s.bytes(memory_.data(), used);
+        s(latch_, misc_, seq_, crtc_, gc_, attr_, dac_, seq_index_, crtc_index_, gc_index_, attr_index_, feature_, dac_mask_, dac_state_, dac_read_, dac_write_, attr_data_);
+        if (cirrus()) cirrus_state(s);
+    }
+    const bool extended = cirrus();
+    s.check((extended || seq_index_ < 8) && crtc_index_ < (extended ? 128 : 32) && gc_index_ < (extended ? 64 : 16) && dac_read_ < 768 && dac_write_ < 768);
     version_++;
 }
 

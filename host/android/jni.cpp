@@ -8,6 +8,7 @@
 #include "machine/library.h"
 #include "machine/runner.h"
 #include "screen.h"
+#include "speaker.h"
 #include "util/json.h"
 #include "util/png.h"
 
@@ -16,6 +17,7 @@ using namespace emu;
 namespace {
 
 std::shared_mutex mutex_;          // exclusive only while a machine is started or stopped
+std::unique_ptr<Speaker> speaker_;  // before the runner, which uses it until its end
 std::unique_ptr<Runner> runner_;
 std::atomic<uint64_t> machine_number_ = 0;
 // One for each OpenGL thread: when the app goes from one PC to the next, the old and the new screen exist side by side.
@@ -82,6 +84,9 @@ std::string start(const std::string& options, std::vector<uint8_t> bios, std::ve
     if (const std::string f = o.get("floppy", ""); !f.empty() && !(c.floppy[0] = medium("floppy", f, error))) return error;
     c.boot = info.boot;
     c.ram_mb = info.ram_mb;
+    c.video = info.video;
+    c.sound = info.sound;
+    c.network = info.network;
     c.start_time = int64_t(o.get("time", double(c.start_time)));
     auto machine = std::make_unique<Machine>(std::move(c));
     if (o.get("interpret", 0.0) != 0) machine->cpu.use_jit(0);
@@ -89,6 +94,8 @@ std::string start(const std::string& options, std::vector<uint8_t> bios, std::ve
     Runner::Options r;
     r.mips = uint32_t(o.get("mips", 0.0));
     r.thread_start = use_fast_cores;
+    speaker_ = std::make_unique<Speaker>();
+    r.sound = [s = speaker_.get()](const int16_t* samples, size_t frames) { s->play(samples, frames); };
     runner_ = std::make_unique<Runner>(std::move(machine), std::move(r));
     machine_number_++;
     return "";
@@ -106,12 +113,13 @@ NATIVE(jstring, start)(JNIEnv* env, jobject, jstring options, jbyteArray bios, j
 NATIVE(void, stop)(JNIEnv*, jobject) {
     std::unique_lock lock(mutex_);
     runner_.reset();
+    speaker_.reset();
 }
 NATIVE(void, pause)(JNIEnv*, jobject, jboolean on) { RUNNING(); runner_->pause(on); }
 NATIVE(void, reset)(JNIEnv*, jobject) { RUNNING(); runner_->post([](Machine& m) { m.request_reset(); }); }
 NATIVE(void, key)(JNIEnv*, jobject, jint code, jboolean down) {
     RUNNING();
-    runner_->post([=](Machine& m) { m.keyboard.key(uint16_t(code), down); });
+    runner_->key(uint16_t(code), down);
 }
 NATIVE(void, mouse)(JNIEnv*, jobject, jint dx, jint dy, jint wheel, jint buttons) {
     RUNNING();
@@ -145,7 +153,8 @@ NATIVE(jstring, status)(JNIEnv* env, jobject) {
     auto flag = [](bool b) { return b ? "true" : "false"; };
     return text(env, std::string("{\"paused\":") + flag(s.paused) + ",\"off\":" + flag(s.off) + ",\"mips\":" + std::to_string(s.mips) +
                          ",\"busy\":" + std::to_string(s.busy) + ",\"guest_ms\":" + std::to_string(s.guest_ms) + ",\"read\":" + std::to_string(s.sectors_read) +
-                         ",\"written\":" + std::to_string(s.sectors_written) + ",\"resets\":" + std::to_string(s.resets) + "}");
+                         ",\"written\":" + std::to_string(s.sectors_written) + ",\"resets\":" + std::to_string(s.resets) + ",\"sound_ms\":" + std::to_string(speaker_->queue().reserve_ms()) +
+                         ",\"sound_gaps\":" + std::to_string(speaker_->queue().gaps()) + "}");
 }
 // The screen as it is now, for the list of systems. False if there is nothing to see, for example after the PC has switched off.
 NATIVE(jboolean, screenshot)(JNIEnv* env, jobject, jstring path) {

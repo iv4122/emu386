@@ -5,11 +5,12 @@
 emu=$1; image=$2; pictures=$3
 src=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$pictures"
+right=208; down=72; grep -q cirrus "$image/machine.json" && { right=288; down=57; }   # from the shortcut to the middle: 640x480 or 800x600
 steps() {
     printf '%s\n' "run 15" "idle 120"
     # From the middle of the screen to the shortcut, in steps of 1 because Windows makes fast movements longer
-    for ((y = 0, k = 1; k <= 208; k++)); do
-        dy=$((-72 * k / 208)); echo "mouse -1 $((dy - y))"; echo "run 0.02"; y=$dy
+    for ((y = 0, k = 1; k <= right; k++)); do
+        dy=$((-down * k / right)); echo "mouse -1 $((dy - y))"; echo "run 0.02"; y=$dy
     done
     printf '%s\n' "run 0.3" "mouse 0 0 1" "run 0.05" "mouse 0 0 0" "run 0.1" "mouse 0 0 1" "run 0.05" "mouse 0 0 0" "run 20"
     printf '%s\n' "shot $pictures/01-cpu.png" "run 5" "shot $pictures/02-cpu.png"

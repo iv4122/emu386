@@ -1,5 +1,5 @@
 #!/bin/bash
-# The M3 check: does the app on the phone do what it should? Run in Git Bash, phone unlocked. About one minute.
+# The M3 check: does the app on the phone do what it should? Run in Git Bash, phone unlocked. About two minutes.
 # Usage: tools/phone_app.sh [no-install]
 # It works with its own images, called test-..., and deletes them at the end. Other images in the app are not touched.
 export MSYS_NO_PATHCONV=1
@@ -15,8 +15,11 @@ bad() { echo "FAIL  $1"; failed=$((failed + 1)); "$adb" exec-out screencap -p > 
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3: '$1' instead of '$2'"; fi; }
 sh() { "$adb" shell "$@"; }
 test_() { sh "am broadcast -n $app/.TestReceiver --es do $*" | sed -n '/data=/,$p' | sed 's/^.*data="//; $s/"$//'; }
+wslpath_() { echo "/mnt/$(cygpath -m "$PWD/$1" | sed 's/^\(.\):/\L\1/')"; }
 # wait_for SECONDS TEXT: until this is on the PC's screen (looks on the phone itself, which is faster)
 wait_for() { sh "n=0; while [ \$n -lt $(($1 * 5)) ]; do am broadcast -n $app/.TestReceiver --es do text | grep -qF '$2' && exit 0; sleep 0.1; n=\$((n + 1)); done; exit 1"; }
+# The same for a line that has nothing else in it, so the command "echo TEXT>file" doesn't count
+wait_line() { sh "n=0; while [ \$n -lt $(($1 * 5)) ]; do am broadcast -n $app/.TestReceiver --es do text | grep -q '^$2 *\$' && exit 0; sleep 0.1; n=\$((n + 1)); done; exit 1"; }
 open_() { sh "am start -W -f 0x04000000 -n $app/.MainActivity --es open $1 $2" > /dev/null; }
 line() { sh "input text '$(echo "$1" | sed 's/ /%s/g')'; input keyevent 66"; }  # types a line
 # boot IMAGE [ENTRY]: starts FreeDOS, normally with entry 4 of its menu, faster with 5 (without drivers)
@@ -44,7 +47,7 @@ check "$(test_ list | grep -o '"folder"' | wc -l)" "$(($(sh ls $files/images | w
 
 # --- each one gets its own mark, then they are started in another order
 for i in a b c; do
-    boot test-$i 4 && line "cls" && line "echo THIS-IS-$i>who.txt" && line "type who.txt" && wait_for 5 "THIS-IS-$i" || bad "write a mark on test-$i"
+    boot test-$i 4 && line "cls" && line "echo THIS-IS-$i>who.txt" && line "type who.txt" && wait_line 5 "THIS-IS-$i" || bad "write a mark on test-$i"
 done
 for i in b c a; do
     boot test-$i && line "type who.txt" && wait_for 5 "THIS-IS-$i" && ok "the chosen image starts: test-$i" || bad "start test-$i"
@@ -79,6 +82,22 @@ line "type e:hello.txt"; wait_for 8 "Hello from the CD" && ok "read the CD" || b
 line "copy c:who.txt d:from-c.txt"; sleep 0.5; back; open_ test-c; line "cls"; line "dir d:from-c.txt"; wait_for 5 "FROM-C" && ok "session with two disks and a CD" || bad "session with two disks and a CD"
 line "halt"; sh "n=0; while [ \$n -lt 110 ]; do am broadcast -n $app/.TestReceiver --es do status | grep -qF '(not running)' && exit 0; sleep 0.1; n=\$((n + 1)); done; exit 1" && ok "the PC switches itself off" || bad "switching off"
 check "$(paused test-c)" false "and is off in the list"
+
+# --- other cards, and sound: every part of the sound card plays for a second, and the phone must always have got the next piece in time
+if MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -e nasm -f bin -o /dev/stdout "$(wslpath_ tests/sound/sound.asm)" > $out/sound.com 2> /dev/null; then
+    for c in "video cirrus" "sound sb16"; do test_ set --es image test-b --es name ${c% *} --es value ${c#* } > /dev/null; done
+    python tools/make_test_media.py $out $out/sound.com && "$adb" push $out/test-floppy.img $files/check/sound.img > /dev/null
+    sound=$(test_ medium --es drive floppy --es file $files/check/sound.img); test_ set --es image test-b --es name floppy --es value $sound > /dev/null
+    sh "logcat -c"; boot test-b 4
+    gaps() { test_ status | sed 's/.*sound_gaps.*:\([0-9]*\).*/\1/'; }
+    for n in "1 the speaker" "2 the FM synthesizer" "3 8-bit sound" "4 16-bit sound in stereo" "5 sound without DMA"; do
+        line cls; before=$(gaps); line "a:sound ${n%% *}"; wait_for 10 done || bad "sound: ${n#* }"
+        check "$(($(gaps) - before))" 0 "sound without a gap: ${n#* }"
+    done
+    sh "logcat -d -s emu386" | grep -q "sound: AAUDIO_OK" && ok "the phone plays it" || bad "the phone does not play it"
+    sleep 5; check "$(sh dumpsys media.audio_flinger | tr -d '\r' | grep -c " yes  *$(sh pidof $app)/")" 0 "no sound output is open while it is silent"
+    back; sh "rm -f $files/media/$sound $files/media/$sound.changes"
+else echo "skip  sound: nasm not found in WSL"; fi
 
 # --- reset, export
 check "$(test_ reset --es image test-b)" ok "reset to clean"

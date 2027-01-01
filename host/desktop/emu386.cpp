@@ -37,7 +37,12 @@ Options:
   --state FILE      continue from a saved state. Memory size and disks must be the same as before
   --temporary       start from the current state, but throw new changes to the hard disk away at the end
   --changes FILE    where changes to a plain .img file are kept (default: thrown away)
-  --firmware DIR    folder with bios.bin and vgabios.bin
+  --video CARD      vga: standard VGA. cirrus: Cirrus Logic GD5446, up to 1280x1024 and 16 million colors
+  --sound CARD      none, or sb16: Sound Blaster 16
+  --network CARD    none, or rtl8029: NE2000 compatible card, with the Internet connection of this PC behind it
+  --local           for tests: 10.0.2.2 in the network leads to this PC itself
+  --wav FILE        write everything that can be heard into a sound file
+  --firmware DIR    folder with bios.bin, vgabios.bin and vgabios-cirrus.bin
   --bios-log        show the messages of the BIOS
   --now             with --commands: the PC's clock starts with the present time, not always with the same one
   --jit N           compile blocks of instructions that have run N times into machine code of this processor (ARM64 only);
@@ -59,6 +64,7 @@ const char* const kCommands = R"(  run SECONDS            let guest time pass
   state FILE             save the state of the machine, to go on from there later (--state)
   status                 guest time, disk activity, CPU state
   memory ADDRESS COUNT   show guest memory, numbers in hex
+  video                  show the registers of the graphics card
   quit
 )";
 
@@ -91,9 +97,45 @@ struct Session {
 
     Machine& m() { return *machine; }
     double host_seconds = 0;  // spent emulating
+    FILE* wav = nullptr;
+    uint32_t wav_bytes = 0;
+    bool open_wav(const std::string& path) {
+        wav = std::fopen(path.c_str(), "wb");
+        if (!wav) return false;
+        wav_head();
+        m().audio.listen(true);
+        return true;
+    }
+    void wav_head() {  // 16 bits, stereo
+        const uint32_t rate = Audio::kRate;
+        const struct { char riff[4]; uint32_t size; char wave[8]; uint32_t length; uint16_t format, channels; uint32_t rate, per_second; uint16_t frame, bits; char data[4]; uint32_t bytes; } head = {
+            {'R', 'I', 'F', 'F'}, 36 + wav_bytes, {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}, 16, 1, 2, rate, rate * 4, 4, 16, {'d', 'a', 't', 'a'}, wav_bytes};
+        static_assert(sizeof head == 44);
+        std::rewind(wav);
+        std::fwrite(&head, sizeof head, 1, wav);
+    }
+    ~Session() {
+        if (!wav) return;
+        wav_head();
+        std::fclose(wav);
+    }
     void run(uint64_t ns) {
         const auto t = std::chrono::steady_clock::now();
-        m().run_for(ns);
+        if (!wav && !m().network) {
+            m().run_for(ns);
+        } else {
+            for (uint64_t left = ns; left;) {
+                const uint64_t part = std::min(left, (wav ? 100 : 5) * kMillisecond);
+                const auto begin = std::chrono::steady_clock::now();
+                m().run_for(part);
+                left -= part;
+                if (m().network && m().network->busy()) std::this_thread::sleep_until(begin + std::chrono::nanoseconds(part));  // not faster than real servers
+                if (!wav) continue;
+                std::vector<int16_t>& samples = m().audio.samples();
+                wav_bytes += uint32_t(std::fwrite(samples.data(), 1, samples.size() * 2, wav));
+                samples.clear();
+            }
+        }
         host_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
     }
     void press(const std::vector<uint16_t>& codes, double seconds = 0) {
@@ -246,6 +288,8 @@ bool run_command(Session& s, const std::string& line) {
         if (const Jit* j = c.jit.get())
             std::printf("compiled: %llu blocks with %llu instructions, %llu of them left to the interpreter, %.1f MB in use, all forgotten %llu times\n", (unsigned long long)j->blocks,
                         (unsigned long long)j->instructions, (unsigned long long)j->left_to_handlers, double(j->used()) / 1e6, (unsigned long long)j->flushes);
+    } else if (verb == "video") {
+        std::fputs(s.m().vga.describe().c_str(), stdout);
     } else if (verb == "memory") {
         char* end;
         uint32_t at = uint32_t(std::strtoul(rest.c_str(), &end, 16));
@@ -358,6 +402,8 @@ int main(int argc, char** argv) {
         info.name = args.size() > 3 ? args[3] : args[1];
         info.system = args.size() > 4 ? args[4] : "";
         if (info.system.rfind("win", 0) == 0) info.ram_mb = 128;
+        info.video = VideoCard::Cirrus;
+        info.sound = SoundCard::Sb16;
         const long mb = std::atol(args[2].c_str());
         if (mb < 1 || mb > 130000) return fail("the size must be 1 to 130000 MB");
         if (mkdir(info.folder.c_str(), 0755) != 0) return fail(info.folder + ": " + std::strerror(errno));
@@ -380,8 +426,9 @@ int main(int argc, char** argv) {
         else if (a == "--bios-log") bios_log = true;
         else if (a == "--commands") commands = true;
         else if (a == "--now") present = true;
+        else if (a == "--local") config.nat.local = true;
         else if (a.rfind("--", 0) == 0) {
-            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state"};
+            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--network"};
             bool known = false;
             for (const char* k : kKnown) known |= a == k;
             if (!known || n + 1 == args.size()) return fail("bad option " + a + ", see --help");
@@ -395,6 +442,9 @@ int main(int argc, char** argv) {
             if (!load_image(image, info, error)) return fail(error);
             config.boot = info.boot;
             config.ram_mb = info.ram_mb;
+            config.video = info.video;
+            config.sound = info.sound;
+            config.network = info.network;
             disk = info.disk_path();
             changes = info.changes_path();
         }
@@ -414,9 +464,12 @@ int main(int argc, char** argv) {
     if (config.ram_mb < 2 || config.ram_mb > 1024) return fail("--ram must be 2 to 1024");
     if (!options["mips"].empty()) config.mips = uint32_t(std::atoi(options["mips"].c_str()));
     if (config.mips < 1 || config.mips > 2000) return fail("--mips must be 1 to 2000");
+    if (!options["video"].empty() && !find_card(kVideoCards, options["video"], config.video)) return fail("--video must be vga or cirrus");
+    if (!options["sound"].empty() && !find_card(kSoundCards, options["sound"], config.sound)) return fail("--sound must be none or sb16");
+    if (!options["network"].empty() && !find_card(kNetworkCards, options["network"], config.network)) return fail("--network must be none or rtl8029");
     if (!options["jit"].empty()) setenv("EMU386_JIT", options["jit"].c_str(), 1);
     if (!options["firmware"].empty()) firmware = options["firmware"];
-    if (!read_file(firmware + "/bios.bin", config.bios) || !read_file(firmware + "/vgabios.bin", config.vga_bios)) return fail("no bios.bin and vgabios.bin in " + firmware);
+    if (!read_file(firmware + "/bios.bin", config.bios) || !read_file(firmware + "/" + vga_bios_file(config.video), config.vga_bios)) return fail("no bios.bin and " + std::string(vga_bios_file(config.video)) + " in " + firmware);
     if (bios_log) config.bios_log = [](char c) { std::fputc(c, stderr); };
     if (!commands || present) {  // a person is using it, so show the real time
         const time_t now = time(nullptr);
@@ -428,6 +481,7 @@ int main(int argc, char** argv) {
     Session s;
     s.machine = std::make_unique<Machine>(std::move(config));
     if (!options["state"].empty() && !s.m().load_state(options["state"], error)) return fail(error);
+    if (!options["wav"].empty() && !s.open_wav(options["wav"])) return fail(options["wav"] + ": " + std::strerror(errno));
     if (commands) {
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         for (std::string line; std::getline(std::cin, line);) {

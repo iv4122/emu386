@@ -1,20 +1,28 @@
 #include "runner.h"
 
 #include <algorithm>
+#include <cmath>
 #include <pthread.h>
 
 namespace emu {
 namespace {
 constexpr uint64_t kSlice = 4 * kMillisecond;        // guest time between two looks at tasks and the picture
 constexpr uint64_t kMostBehind = 200 * kMillisecond; // more than this is not made up for
-constexpr uint64_t kTuneEvery = 100 * kMillisecond;
+constexpr int kParts = 4;                            // the speed is chosen again after each part of a slice
+constexpr uint64_t kHeld = 20 * kMillisecond;        // Ctrl stays down after the last other key. Windows 98 needs about 8 after its start
+constexpr uint64_t kStatusEvery = 100 * kMillisecond;
 constexpr auto kFlushEvery = std::chrono::seconds(3);
 constexpr uint32_t kSlowest = 5, kFastest = 2000;
+bool modifier(uint16_t code) {
+    const int key = code & 0xFF;
+    return key == 0x1D || key == 0x38 || key == 0x2A || key == 0x36 || code == 0xE05B || code == 0xE05C;
+}
 uint64_t ns(std::chrono::steady_clock::duration d) { return uint64_t(std::chrono::nanoseconds(d).count()); }
 }
 
 Runner::Runner(std::unique_ptr<Machine> machine, Options options) : machine_(std::move(machine)), options_(std::move(options)) {
     if (options_.mips) machine_->clock.set_speed(options_.mips);
+    if (options_.sound) machine_->audio.listen(true);
     thread_ = std::thread([this] { loop(); });
     flusher_ = std::thread([this] { flush_loop(); });
 }
@@ -36,6 +44,23 @@ void Runner::post(std::function<void(Machine&)> task) {
         tasks_.push_back(std::move(task));
     }
     wake_.notify_all();
+}
+
+void Runner::key(uint16_t code, bool down) {
+    post([this, code, down](Machine&) {
+        keys_.emplace_back(code, down);
+        send_keys();
+    });
+}
+
+void Runner::send_keys() {
+    const uint64_t now = machine_->clock.now();
+    for (; !keys_.empty(); keys_.pop_front()) {
+        const auto [code, down] = keys_.front();
+        if (!down && modifier(code) && now < release_ && !idle_) return;
+        if (down && !modifier(code)) release_ = now + kHeld;
+        machine_->keyboard.key(code, down);
+    }
 }
 
 void Runner::pause(bool on) {
@@ -83,29 +108,71 @@ void Runner::publish() {
     if (!picture_wanted_) return;
     const uint64_t now = machine_->clock.now(), blink = VgaPicture::blink_phase(now);
     const bool blinks = machine_->vga.text_mode() && blink != shown_blink_;
-    if (machine_->vga.version() == shown_version_ && !blinks) return;
+    if (!blinks && !machine_->vga.changed_since(shown_version_, picture_)) return;
     picture_wanted_ = false;
     shown_version_ = machine_->vga.version();
     shown_blink_ = blink;
     std::lock_guard lock(picture_mutex_);
-    picture_ = machine_->vga.picture();
+    machine_->vga.picture().copy_to(picture_);
     picture_time_ = now;
     picture_number_++;
 }
 
-// Chooses the guest speed from what was possible in the last moments. Almost no reserve: if the thread often sleeps while
-// the guest has work to do, Android lowers the clock of the core, and then even less is possible. A speed that is a bit too
-// high only makes the guest's clock lose some milliseconds, and it makes up for them as soon as the guest is idle.
-void Runner::tune(uint64_t guest_ns, uint64_t host_ns, uint64_t instructions) {
-    const uint32_t speed = machine_->clock.speed();
-    const double busy = double(instructions) * 1000 / (double(guest_ns) * speed);  // 1 = the guest was never idle
-    if (!options_.mips && busy > 0.3 && host_ns) {
-        const double possible = double(instructions) * 1000 / double(host_ns) * 0.97;
-        machine_->clock.set_speed(std::clamp(uint32_t((speed + possible) / 2 + 0.5), kSlowest, kFastest));
+// Chooses the guest speed after each millisecond. `most` is how many instructions would have fitted into it.
+// The guest's work can become ten times harder from one moment to the next, for example when it goes from calculating to loading
+// drivers. So this looks at the last few milliseconds only, and at how late the guest's clock is:
+// - Late: the speed goes below what is possible, and the clock catches up. This costs the guest nothing, the work goes on all the time.
+// - Not late at all: the speed goes above it. Otherwise this thread would sleep while the guest has work to do, and that does cost
+//   something, also because Android then lowers the clock of the core.
+// - The guest had time left: nothing to measure. The speed goes back to the usual one, to be ready for the next work.
+void Runner::tune(double host_ns, double instructions, double most, double late_ns) {
+    const double late = late_ns / kMillisecond, speed = machine_->clock.speed();
+    if (options_.mips || host_ns <= 0) return;
+    double wanted;
+    if (late < 4 && instructions < 0.9 * most) {
+        wanted = std::min(speed * 1.1 + 1, usual_.speed());
+        if (wanted <= speed) return;
+    } else {
+        if (instructions < 0.1 * most) return;
+        recent_.add(instructions, host_ns, 8.0 * kMillisecond);
+        if (working_) usual_.add(instructions, host_ns, 300.0 * kMillisecond);  // timer interrupts of an idle guest say nothing about it
+        wanted = recent_.speed() * (late < 8 ? std::min(2.0, 3 - late / 4) : std::max(0.5, 1 - (late - 8) / 84));
     }
+    machine_->clock.set_speed(uint32_t(std::clamp(wanted + 0.5, double(kSlowest), double(kFastest))));
+}
+
+void Runner::Measured::add(double n, double host_ns, double memory_ns) {
+    const double keep = std::exp(-std::max(host_ns, double(kSlice / kParts)) / memory_ns);
+    instructions = instructions * keep + n;
+    ns = ns * keep + host_ns;
+}
+
+void Runner::run_slice(uint64_t behind) {
+    Machine& m = *machine_;
+    double late = double(behind);
+    for (int n = 0; n < kParts && !m.stopped(); n++) {
+        const auto start = Time::now();
+        const uint64_t before = m.clock.instructions(), from = m.clock.now();
+        const double speed = m.clock.speed();
+        m.run_for(kSlice / kParts);
+        const double done = double(m.clock.now() - from), took = double(ns(Time::now() - start)), instructions = double(m.clock.instructions() - before);
+        late += took - done;
+        tune(took, instructions, done * speed / 1000, late);
+        sum_.guest_ns += done;
+        sum_.instructions += instructions;
+        sum_.most += done * speed / 1000;
+    }
+    if (std::vector<int16_t>& samples = m.audio.samples(); !samples.empty()) {
+        options_.sound(samples.data(), samples.size() / 2);
+        samples.clear();
+    }
+    if (sum_.guest_ns < double(kStatusEvery)) return;
+    const double busy = sum_.instructions / sum_.most;  // 1 = the guest was never idle
+    working_ = busy > 0.3;
     std::lock_guard lock(status_mutex_);
-    status_.mips = machine_->clock.speed();
+    status_.mips = options_.mips ? options_.mips : uint32_t(usual_.speed());
     status_.busy = std::min(100, int(busy * 100));
+    sum_ = {};
 }
 
 void Runner::loop() {
@@ -114,13 +181,12 @@ void Runner::loop() {
     Machine& m = *machine_;
     std::vector<std::function<void(Machine&)>> tasks;
     auto last = Time::now();
-    uint64_t behind = 0, guest_ns = 0, host_ns = 0, instructions = 0;
+    uint64_t behind = 0;
     for (;;) {
-        bool idle;
         {
             std::unique_lock lock(mutex_);
             const bool stopped = m.stopped();
-            idle = paused_ || stopped;
+            const bool idle = paused_ || stopped;
             {
                 std::lock_guard status(status_mutex_);
                 status_.paused = paused_;
@@ -137,26 +203,20 @@ void Runner::loop() {
                 wake_.wait_for(lock, std::chrono::nanoseconds(kSlice - behind), [&] { return quit_ || !tasks_.empty(); });
             }
             if (quit_) return;
+            idle_ = paused_ || stopped;  // a pause may have begun while this thread was waiting
             tasks.swap(tasks_);
         }
+        send_keys();
         for (auto& t : tasks) t(m);
         tasks.clear();
 
         const auto now = Time::now();
-        behind = idle ? 0 : std::min(behind + ns(now - last), kMostBehind);
+        behind = idle_ ? 0 : std::min(behind + ns(now - last), kMostBehind);
         last = now;
         if (behind >= kSlice) {
-            const uint64_t before = m.clock.instructions(), from = m.clock.now();
-            m.run_for(kSlice);
-            const uint64_t done = m.clock.now() - from;
-            behind -= std::min(behind, done);
-            instructions += m.clock.instructions() - before;
-            guest_ns += done;
-            host_ns += ns(Time::now() - now);
-            if (guest_ns >= kTuneEvery) {
-                tune(guest_ns, host_ns, instructions);
-                guest_ns = host_ns = instructions = 0;
-            }
+            const uint64_t from = m.clock.now();
+            run_slice(behind);
+            behind -= std::min(behind, m.clock.now() - from);
         }
         publish();
     }

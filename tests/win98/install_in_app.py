@@ -1,6 +1,7 @@
 """Installs Windows 98 SE in the app on the connected phone, the way a person does it: new disk, CD in the drive, keys.
-  python tests/win98/install_in_app.py PICTURES CPUZ.iso
+  python tests/win98/install_in_app.py PICTURES CPUZ.iso SETTINGS.iso
 PICTURES: folder from tools/make_windows98_image.sh, they show what to wait for. CPUZ.iso: cpuz98.iso from tools/get_cpuz.sh.
+SETTINGS.iso: tools/windows/settings98.vbs on a CD, made with tools/make_cd.py SETTINGS.iso SETTINGS settings.vbs (lines must end with CR LF).
 Run it with Python on Windows, phone unlocked, app installed (debug build). Takes about 22 minutes; the app stays in front.
 By running it you accept the licence page of Windows. The product key comes from files/win98se.txt and goes straight into the
 setup page: it is never shown, stored or photographed. Needs Pillow."""
@@ -75,7 +76,8 @@ if len(keys) != 1: sys.exit('there must be exactly one key in files/win98se.txt'
 if '"paused":false' in ask('status').replace(' ', ''): sys.exit('a PC is running in the app, go back to the list there first')
 shell(f'mkdir -p {files}/check; am start -W -n {app}/.MainActivity')
 have = shell(f'ls {files}/media')
-for file, title in ((root / 'files/Windows 98 Second Edition.iso', 'Windows 98 SE.iso'), (pathlib.Path(sys.argv[2]), 'CPU-Z.iso')):
+for file, title in ((root / 'files/Windows 98 Second Edition.iso', 'Windows 98 SE.iso'), (pathlib.Path(sys.argv[2]), 'CPU-Z.iso'),
+                    (pathlib.Path(sys.argv[3]), 'Settings.iso')):
     if title in have: continue
     subprocess.run([adb, 'push', str(file), f'{files}/check/{title}'], capture_output=True, check=True)
     ask(f"medium --es drive cd --es file '{files}/check/{title}'")
@@ -118,7 +120,7 @@ write(keys.pop().replace('-', '').upper()); enter()
 time.sleep(8)  # no picture before this page is gone
 page('after-key', 2); enter()
 page('clock', 25, percent=8); enter()
-page('login', 25, percent=3); enter()
+page('login', 25, percent=20); enter()  # asks for the Windows password here, and for the network password in the picture: the app has the network off
 page('first-start', 6, percent=5, pause=5)
 
 # --- CPU-Z and the clock
@@ -127,6 +129,9 @@ ask("insert --es drive cd --es name CPU-Z.iso"); time.sleep(5)
 press('keycombination 113 111'); time.sleep(2); write('r'); time.sleep(3)
 write('d:\\install.vbs'); enter()
 page('cpu-z', 1, percent=8, pause=12)
+ask("insert --es drive cd --es name Settings.iso"); time.sleep(5)
+press('keycombination 113 111'); time.sleep(2); write('r'); time.sleep(3)
+write('d:\\settings.vbs'); enter(); time.sleep(10)
 ask('insert --es drive cd')
 page('desktop', 2, percent=3)
 press('keycombination 113 111'); time.sleep(2); write('u')

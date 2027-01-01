@@ -89,6 +89,14 @@ void Cpu::flush_tlb() {
     update_tag();
 }
 
+void Cpu::forget_memory(const uint8_t* memory, size_t size, bool reads) {
+    for (int set : {SYSTEM, USER})
+        for (Tlb* side : {tlbs_[set].write, reads ? tlbs_[set].read : nullptr})
+            for (uint32_t n = 0; side && n < TlbSet::kSize; n++)
+                if (side[n].tag != Tlb::kEmpty && (uintptr_t(side[n].tag) << 12) + side[n].addend - reinterpret_cast<uintptr_t>(memory) < size) side[n].tag = Tlb::kEmpty;
+}
+void Cpu::forget_devices() { std::memset(devices_, 0xFF, sizeof devices_); }
+
 void Cpu::flush_page(uint32_t la) {
     const bool large = large_[la >> 27] >> (la >> 22 & 31) & 1;
     const uint32_t keep = large ? 0xFFC00000 >> 12 : 0xFFFFF;  // of a large page, any part may be cached
@@ -494,7 +502,7 @@ Block* Cpu::decode_block(uint32_t phys) {
         b->insns[n] = in;
     }
     uint32_t page = phys >> 12;
-    if (!cacheable || page >= pages_.size()) {  // not linked and arena not advanced: valid until the next decode
+    if (!cacheable || page >= pages_.size() || !bus_.keeps_code(phys)) {  // not linked and arena not advanced: valid until the next decode
         if (n == 1 && b->bytes > room && b->bytes <= 15 && b->first != handler_fault()) {
             int k = 0;
             while (k < b->bytes && fetch(eip + uint32_t(k), crossing.bytes[k]) < 0) k++;

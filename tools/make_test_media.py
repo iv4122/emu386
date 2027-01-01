@@ -1,22 +1,32 @@
 #!/usr/bin/env python3
 """Makes test-floppy.img (1.44 MB, FAT12) and test-cd.iso (ISO 9660), each with one small text file HELLO.TXT.
-Written by hand so that nothing has to be installed. Usage: make_test_media.py FOLDER"""
+Written by hand so that nothing has to be installed. Usage: make_test_media.py FOLDER [FILE]     FILE goes onto the floppy too"""
+import pathlib
 import struct
 import sys
 
 folder = sys.argv[1]
 
 
-def floppy(text):
+def floppy(files):
     d = bytearray(1474560)
     d[0:62] = b'\xEB\x3C\x90EMU386  ' + struct.pack('<HBHBHHBHHHII', 512, 1, 1, 2, 224, 2880, 0xF0, 9, 18, 2, 0, 0) \
         + struct.pack('<BBBI', 0, 0, 0x29, 0x12345678) + b'TEST FLOPPYFAT12   '
     d[510:512] = b'\x55\xAA'
-    for fat in (512, 512 * 10):
-        d[fat:fat + 5] = bytes([0xF0, 0xFF, 0xFF, 0xFF, 0x0F])  # cluster 2 is the end of a file
-    root = 512 * 19
-    d[root:root + 32] = b'HELLO   TXT' + bytes([0x20]) + bytes(10) + struct.pack('<HHHI', 0, 0x5C21, 2, len(text))
-    d[512 * 33:512 * 33 + len(text)] = text
+    cluster, chain = 2, [0xFF0, 0xFFF]
+    for n, (name, data) in enumerate(files):
+        count = max(1, (len(data) + 511) // 512)
+        at = 512 * 19 + 32 * n
+        d[at:at + 32] = b''.join(x.upper().encode().ljust(w) for x, w in zip(name.split('.'), (8, 3))) + bytes([0x20]) + bytes(10) \
+            + struct.pack('<HHHI', 0, 0x5C21, cluster, len(data))
+        d[512 * (31 + cluster):512 * (31 + cluster) + len(data)] = data
+        chain += [*range(cluster + 1, cluster + count), 0xFFF]
+        cluster += count
+    for n, v in enumerate(chain):  # 12 bits for each cluster
+        for fat in (512, 512 * 10):
+            at = fat + n * 3 // 2
+            old, = struct.unpack('<H', d[at:at + 2])
+            d[at:at + 2] = struct.pack('<H', old | (v << 4 if n & 1 else v))
     return d
 
 
@@ -55,5 +65,5 @@ def iso(text):
     return d
 
 
-open(folder + '/test-floppy.img', 'wb').write(floppy(b'Hello from the floppy\r\n'))
+open(folder + '/test-floppy.img', 'wb').write(floppy([('hello.txt', b'Hello from the floppy\r\n')] + [(pathlib.Path(f).name, open(f, 'rb').read()) for f in sys.argv[2:]]))
 open(folder + '/test-cd.iso', 'wb').write(iso(b'Hello from the CD\r\n'))

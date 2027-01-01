@@ -62,6 +62,11 @@ class SettingsActivity : BaseActivity() {
             val sizes = MEMORY.filter { it <= phone / 4 }
             choose("Memory", sizes.map { "$it MB" }, sizes.indexOf(image.ramMb)) { hardware { image.ramMb = sizes[it] } }
         }
+        fun card(title: String, cards: List<Pair<String, String>>, now: String, set: (String) -> Unit) =
+            line(title, cards.firstOrNull { it.first == now }?.second ?: now) { choose(title, cards.map { it.second }, cards.indexOfFirst { it.first == now }) { hardware { set(cards[it].first) } } }
+        card("Graphics card", VIDEO, image.video) { image.video = it }
+        card("Sound card", SOUND, image.sound) { image.sound = it }
+        card("Network", NETWORK, image.network) { image.network = it }
         line("Speed", SPEEDS.firstOrNull { it.first == image.mips }?.second ?: "${image.mips} million instructions/s") {
             choose("Speed", SPEEDS.map { it.second }, SPEEDS.indexOfFirst { it.first == image.mips }) { change { image.mips = SPEEDS[it].first } }
         }
@@ -89,6 +94,9 @@ class SettingsActivity : BaseActivity() {
 
     private companion object {
         val MEMORY = listOf(4, 8, 16, 32, 64, 128, 256, 512, 1024)
+        val VIDEO = listOf("cirrus" to "Cirrus Logic GD5446, up to 1024x768 in color", "vga" to "VGA, 640x480 with 16 colors")
+        val SOUND = listOf("sb16" to "Sound Blaster 16", "none" to "None, only the PC speaker")
+        val NETWORK = listOf("none" to "Off", "rtl8029" to "On: Realtek RTL8029, goes through this phone's connection")
         val SPEEDS = listOf(0 to "As fast as this phone can", 5 to "5 million instructions/s, like a 386", 20 to "20 million instructions/s, like a 486", 50 to "50 million instructions/s")
         val PROCESSOR = listOf("Compiler (fast)", "Interpreter (slow, to compare if something goes wrong)")
         val BOOT = listOf("cda" to "Hard disk, then CD, then floppy", "dca" to "CD, then hard disk", "acd" to "Floppy, then hard disk")

@@ -16,6 +16,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 9 | M5: Windows 98 on the PC, `win98-test` image | done, **M5 passed** |
 | 10 | M6: Windows 98 on the phone | done, **M6 passed** |
 | 11 | M7: compiler for ARM64 | done, **M7 passed**, with one goal only partly reached |
+| 12 | M8: 800x600 in color, sound, network | done, **M8 passed** |
 
 ---
 
@@ -416,3 +417,54 @@ A block has 3 instructions on average, so jumps between blocks have to be very c
 the same command as the installation. Now every script that installs or ends the app looks first, and refuses if a PC is running.
 
 **M7 passed.** Next is M8: 800x600 in 16-bit color, sound, network.
+
+## Iteration 12 - 800x600, sound and network (M8) (2027-01-01)
+
+**Done**
+- **Graphics card Cirrus Logic GD5446** (`core/devices/cirrus.cpp`, `blitter.cpp`): up to 1024x768 in color, with the part that draws and moves rectangles by itself.
+  Windows 98 has the driver on its CD. Our image starts in 800x600 with 16-bit color.
+- **Sound Blaster 16** (`sb16.cpp`) with the **OPL3 FM synthesizer** (`opl3.cpp`) and the PC speaker. The phone plays it through AAudio with at least 40 ms in reserve. After
+  4 seconds of silence the app closes the sound output, which saves power.
+- **Network card Realtek RTL8029** (`rtl8029.cpp`) with a small router of our own (`core/net/nat.cpp`). Programs in the PC reach the internet through the phone's connection,
+  without special rights on the phone. The network is off until you switch it on for a PC.
+- **Each image says which cards it has** (`machine.json`, and three new lines in the settings of the app). Images from before keep their old hardware.
+- **New images:** `win98-test` with drivers for all three cards, `freedos` and `freedos-checkit` with the Sound Blaster set up for games.
+- **App 0.8.** New tests: drawing (20,000 random operations against a simple second version), sound queue, router, sound in DOS, network in DOS.
+- **`tools/phone_cli.sh sound`** starts an image in real time with a counting loudspeaker and reports every gap.
+
+**Findings**
+- *Sound was choppy while Windows started on the phone* (reported by the user). The cause was not the sound, but the clock of the PC. The number of instructions per second was
+  corrected only ten times a second. When Windows went from light to heavy work, the PC's clock fell up to 400 ms behind, and only 40 ms of sound are in reserve. Now the speed
+  is corrected every millisecond, from what the phone did in the last few milliseconds and from how late the clock is.
+- *The repair uncovered a second problem:* shutting Windows down by keys failed now and then. Programs release Ctrl in the same moment when they press Esc. Windows 98, busy right
+  after its start, then looks at Ctrl too late and the Start menu stays closed. I repeated the first key press from a saved state: 13 of 40 failed. Now Ctrl, Alt, Shift and the
+  Windows key stay down for 20 ms after the last other key: 0 of 40.
+- *The new test for this found a mistake in my repair:* keys still waiting when the PC was paused could be missing in the saved session.
+- *Three of my tests were wrong, not the emulator.* One took the text of a typed command for its answer. One called the blue Windows 98 desktop an error, but Windows seems to
+  change to it by itself: I saw it once in over 100 starts on the PC, with nothing pressed, and the disk was clean. The third first goes back to the original disk, which is
+  empty if Windows was installed in the app. It now refuses such an image.
+- *Windows' Sound Blaster driver is strict.* It asks the chip for undocumented internal values and refuses the card if one is wrong.
+- *The BIOS for the Cirrus card left the screen black in 800x600 under Windows.* One bit in its tables was wrong; the fix is `firmware/vgabios-cirrus.patch`.
+- *With a network card, Windows asked for a password at every start.* A setting in our image turns this off.
+- *A new PC of the kind "Other" had 64 MB, too little for the Linux test CD.* It gets 128 MB now.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Complete Windows 98 installation with the new cards, 117,595 million instructions | PC with the interpreter and phone with the compiler: **the same disk to the last bit**, SHA-256 `72b7785a...`. 13.6 and 14.3 minutes |
+| The same with the old hardware | **The same disk as in M7**, `7a420ed8...`: older images work exactly as before. 11.8 minutes on the PC |
+| Installation in the app, from the CD | Complete, in 800x600 with sound, disk clean. I had to help twice: my script was stopped halfway because the PC ran out of memory, and it did not know one page. The script is corrected, but has not run in one go since |
+| PC tests in three builds | 19 of 19 passed in each |
+| Random programs on the phone, compiler against interpreter | 20,000, all equal |
+| Windows 98 in the app, `tools/phone_windows98.sh` | 10 of 10 starts, desktop after **5.8 to 7.3 s**, **no gap in the sound**, the session survives the end of the app, disk clean, CPU-Z 199.96 MHz |
+| Sound in Windows | The Microsoft Sound (8 s) and MIDI through the FM synthesizer: no gap |
+| Sound while Windows starts | Before: 3 gaps, together about 470 ms, in every start. Now: 0, also on the slow cores of the phone |
+| The app 0.8, `tools/phone_app.sh` | 34 of 34, among them five kinds of sound in DOS without a gap |
+| Network on the phone | Windows: Internet Explorer opens http://example.com. Linux: address, names, ping and a download of 1 MB |
+| Device Manager | All cards found, no device with a problem |
+| CheckIt on the phone | 15 of 15 runs |
+
+**Known limits:** MIDI port and recording are silent. The network has IPv4 only and accepts no connections from outside.
+
+**M8 passed.** Next is M9: USB.

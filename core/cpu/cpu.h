@@ -343,6 +343,9 @@ struct Cpu {
     uint32_t read_linear(const Insn* i, uint32_t la, uint32_t size);
     void write_linear(const Insn* i, uint32_t la, uint32_t v, uint32_t size, bool user = false);
     void flush_page(uint32_t la);        // INVLPG
+    // For devices whose memory the CPU may access directly, as Bus::page() said, and which now take that back
+    void forget_memory(const uint8_t* memory, size_t size, bool reads);  // writes only, or reads as well
+    void forget_devices();               // a page without direct access may have it now
 
     [[noreturn]] void fault(const Insn* i, int vector, uint32_t error = 0);
     [[noreturn]] void page_fault(const Insn* i, uint32_t la, uint32_t error) { cr2 = la; fault(i, EX_PF, error); }

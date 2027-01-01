@@ -9,10 +9,12 @@ constexpr uint32_t kRomWindow = 0x20000;  // the last 128 KB of the BIOS also ap
 }
 
 Machine::Machine(MachineConfig c)
-    : Bus(c.ram_mb << 20), config(std::move(c)), cpu(*this), clock(cpu), pic(*this), pit(*this), dma(*this), rtc(*this),
-      keyboard(*this), pci(*this), ide(*this), floppy(*this), vga(*this), fw_cfg(*this), misc(*this) {
+    : Bus(c.ram_mb << 20), config(std::move(c)), cpu(*this), clock(cpu), audio(*this), pic(*this), pit(*this), dma(*this), rtc(*this),
+      keyboard(*this), pci(*this), ide(*this), floppy(*this), vga(*this, config.video), fw_cfg(*this), misc(*this) {
     clock.set_speed(config.mips);
     config.bios.resize((config.bios.size() + 0xFFFF) & ~size_t(0xFFFF), 0xFF);
+    if (config.sound == SoundCard::Sb16) sb16 = std::make_unique<Sb16>(*this);
+    if (config.network == NetworkCard::Rtl8029) network = std::make_unique<Rtl8029>(*this, config.nat);
     map_io(&misc, 0x80, 1);
     map_io(&misc, 0x92, 1);
     map_io(&misc, 0xF0, 1);
@@ -36,6 +38,8 @@ void Machine::reset() {
     floppy.reset();
     vga.reset();
     fw_cfg.reset();
+    if (sb16) sb16->reset();
+    if (network) network->reset();
     cpu.set_a20(true);
     cpu.irq_line = false;
     cpu.reset();
@@ -58,6 +62,7 @@ void Machine::run_for(uint64_t ns) {
         }
         if (cpu.halted && !cpu.shutdown && !(cpu.irq_line && cpu.eflags & F_IF)) clock.skip_to(std::min(end, clock.next_ps()));
     }
+    audio.update();
 }
 
 // --- memory
@@ -83,23 +88,22 @@ void Machine::set_a20(int source, bool open) {
 uint8_t* Machine::page(uint32_t phys, bool write) {
     if (phys < kVideo) return ram().data() + phys;
     if (phys < kHigh) {
-        if (phys < kShadow) return nullptr;
+        if (phys < kShadow) return vga.page(phys, write);
         uint8_t* block = (write ? shadow_write_ : shadow_read_)[(phys - kShadow) >> 14];
         return block ? block + (phys & 0x3FFF) : nullptr;
     }
     if (phys < ram().size()) return ram().data() + phys;
     const uint32_t below_top = 0u - phys;
     if (!write && below_top <= config.bios.size()) return config.bios.data() + config.bios.size() - below_top;
-    return nullptr;
+    return vga.page(phys, write);
 }
 
 uint32_t Machine::mmio_read(uint32_t phys, int size) {
-    if (phys >= kVideo && phys < kShadow) return vga.memory_read(phys - kVideo, size);
-    return ~0u;
+    return vga.owns(phys) ? vga.memory_read(phys, size) : ~0u;
 }
 
 void Machine::mmio_write(uint32_t phys, uint32_t value, int size) {
-    if (phys >= kVideo && phys < kShadow) vga.memory_write(phys - kVideo, value, size);
+    if (vga.owns(phys)) vga.memory_write(phys, value, size);
 }
 
 void Machine::dma_read(uint32_t phys, void* data, size_t size) {

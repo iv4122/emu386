@@ -2,7 +2,7 @@
 // it was made with (Disk::stamp), because continuing with other contents would destroy the guest's file system.
 //
 //   "EMUSTATE", version, then sections: name (4 letters), version, length, data
-//   CONF: memory size, media. NOTE: text of the app. BIOS: the ROM that was running. One section per device.
+//   CONF: memory size, cards, media. NOTE: text of the app. BIOS: the ROM that was running. One section per device.
 //   RAM : runs of pages that are not empty: first page, count, contents. A count of 0 ends the list
 #include <cerrno>
 #include <cstdio>
@@ -15,7 +15,7 @@ namespace emu {
 namespace {
 
 constexpr char kMagic[8] = {'E', 'M', 'U', 'S', 'T', 'A', 'T', 'E'};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;  // 2: sections that older files do not have
 constexpr size_t kPage = 4096;
 
 struct SectionHead { char name[4]; uint32_t version; uint64_t size; };
@@ -45,7 +45,7 @@ bool get(FILE* f, const char* name, uint32_t newest, std::unique_ptr<StateIo>& o
     out = std::make_unique<StateIo>(std::move(data), h.version);
     return true;
 }
-bool open_state(const std::string& path, File& f, std::string& error) {
+bool open_state(const std::string& path, File& f, std::string& error, uint32_t* file_version = nullptr) {
     f.reset(fopen(path.c_str(), "rbe"));
     if (!f) { error = path + ": " + std::strerror(errno); return false; }
     setvbuf(f.get(), nullptr, _IOFBF, 1 << 16);  // before the first read: Android would forget what it has read ahead
@@ -55,6 +55,7 @@ bool open_state(const std::string& path, File& f, std::string& error) {
         error = path + ": not a saved state";
         return false;
     }
+    if (file_version) *file_version = version;
     if (version > kVersion) { error = "the saved state comes from a newer version of the emulator"; return false; }
     return true;
 }
@@ -63,7 +64,7 @@ void text(StateIo& s, std::string& t) { s.list(t); }
 }  // namespace
 
 // Every device, with the version of its section. A device that gets new fields increases its version and looks at
-// StateIo::version when it reads an older one.
+// StateIo::version when it reads an older one. A new device needs the version of the file that has it first.
 template <class F> void Machine::sections(F&& each) {
     each("CPU ", 3, [this](StateIo& s) { cpu.state(s); });
     each("CLCK", 1, [this](StateIo& s) { clock.state(s); });
@@ -76,8 +77,13 @@ template <class F> void Machine::sections(F&& each) {
     each("PCI ", 1, [this](StateIo& s) { pci.state(s); });
     each("IDE ", 1, [this](StateIo& s) { ide.state(s); });
     each("FLOP", 1, [this](StateIo& s) { floppy.state(s); });
-    each("VGA ", 1, [this](StateIo& s) { vga.state(s); });
+    each("VGA ", 2, [this](StateIo& s) { vga.state(s); });
     each("FWCF", 1, [this](StateIo& s) { fw_cfg.state(s); });
+    each("SND ", 1, [this](StateIo& s) {
+        audio.state(s);
+        if (sb16) sb16->state(s);
+    }, 2);
+    each("NET ", 1, [this](StateIo& s) { if (network) network->state(s); }, 2);
 }
 
 std::array<Disk*, 5> Machine::media() {
@@ -87,7 +93,7 @@ std::array<Disk*, 5> Machine::media() {
 uint64_t Machine::fingerprint() {
     uint64_t h = 0xCBF29CE484222325;
     auto add = [&](const std::vector<uint8_t>& v) { for (uint8_t b : v) h = (h ^ b) * 0x100000001B3; };
-    sections([&](const char*, uint32_t, auto&& device) { StateIo s; device(s); add(s.data); });
+    sections([&](const char*, uint32_t, auto&& device, uint32_t = 1) { StateIo s; device(s); add(s.data); });
     add(ram());
     return h;
 }
@@ -98,6 +104,7 @@ bool Machine::save_state(const std::string& path, const std::string& note, std::
     StateIo conf;
     uint32_t mb = config.ram_mb;
     conf(mb);
+    conf(config.video, config.sound, config.network);
     for (Disk* d : media()) {
         uint64_t size = d ? d->size() : 0, id = d ? d->stamp() : 0;
         if (d && !id) { error = "a disk has changes that are not kept"; return false; }
@@ -110,9 +117,9 @@ bool Machine::save_state(const std::string& path, const std::string& note, std::
 
     const std::string temporary = path + ".new";
     File f(fopen(temporary.c_str(), "wbe"), fclose);
-    bool ok = f && put(f.get(), kMagic, sizeof kMagic) && put(f.get(), &kVersion, sizeof kVersion) && put(f.get(), "CONF", 1, conf.data) &&
+    bool ok = f && put(f.get(), kMagic, sizeof kMagic) && put(f.get(), &kVersion, sizeof kVersion) && put(f.get(), "CONF", 2, conf.data) &&
               put(f.get(), "NOTE", 1, note_text.data) && put(f.get(), "BIOS", 1, bios.data);
-    sections([&](const char* name, uint32_t version, auto&& device) {
+    sections([&](const char* name, uint32_t version, auto&& device, uint32_t = 1) {
         StateIo s;
         device(s);
         ok = ok && put(f.get(), name, version, s.data);
@@ -140,7 +147,7 @@ bool Machine::save_state(const std::string& path, const std::string& note, std::
 bool Machine::state_note(const std::string& path, std::string& note, std::string& error) {
     File f(nullptr, fclose);
     std::unique_ptr<StateIo> s;
-    if (!open_state(path, f, error) || !get(f.get(), "CONF", 1, s, error) || !get(f.get(), "NOTE", 1, s, error)) return false;
+    if (!open_state(path, f, error) || !get(f.get(), "CONF", 2, s, error) || !get(f.get(), "NOTE", 1, s, error)) return false;
     text(*s, note);
     return true;
 }
@@ -148,12 +155,18 @@ bool Machine::state_note(const std::string& path, std::string& note, std::string
 bool Machine::load_state(const std::string& path, std::string& error) {
     File f(nullptr, fclose);
     std::unique_ptr<StateIo> s;
-    if (!open_state(path, f, error)) return false;
+    uint32_t file_version = 0;
+    if (!open_state(path, f, error, &file_version)) return false;
 
-    if (!get(f.get(), "CONF", 1, s, error)) return false;
+    if (!get(f.get(), "CONF", 2, s, error)) return false;
     uint32_t mb = 0;
     (*s)(mb);
     if (mb != config.ram_mb) { error = "the saved state needs " + std::to_string(mb) + " MB of memory"; return false; }
+    VideoCard video = VideoCard::Vga;
+    SoundCard sound = SoundCard::None;
+    NetworkCard card = NetworkCard::None;
+    if (s->version >= 2) (*s)(video, sound, card);
+    if (video != config.video || sound != config.sound || card != config.network) { error = "the saved state needs the cards the PC had then"; return false; }
     static const char* const kNames[] = {"the hard disk", "the second hard disk", "the CD", "the floppy disk", "the second floppy disk"};
     int n = 0;
     for (Disk* d : media()) {
@@ -169,12 +182,14 @@ bool Machine::load_state(const std::string& path, std::string& error) {
     std::copy(bios.begin(), bios.end(), config.bios.begin());  // in place: the memory map points there
 
     bool ok = true;
-    sections([&](const char* name, uint32_t version, auto&& device) {
+    sections([&](const char* name, uint32_t version, auto&& device, uint32_t since = 1) {
+        if (since > file_version) return;
         if (!ok || !(ok = get(f.get(), name, version, s, error))) return;
         device(*s);
         if (!s->finished()) { ok = false; error = std::string("the saved state is damaged (") + name + ")"; }
     });
     if (!ok) return false;
+    if (file_version < 2) audio.skip_to_now();
     clock.loaded();
     cpu.set_a20(a20_[0] || a20_[1]);
 

@@ -17,8 +17,8 @@ import org.json.JSONObject
 class PcImage(val folder: File) {
     private val file = File(folder, "machine.json")
     private val json = try { JSONObject(file.readText()) } catch (e: JSONException) { JSONObject() }
-    private fun text(key: String) = object {
-        operator fun getValue(image: PcImage, p: Any?): String = json.optString(key)
+    private fun text(key: String, otherwise: String = "") = object {
+        operator fun getValue(image: PcImage, p: Any?): String = json.optString(key, otherwise)
         operator fun setValue(image: PcImage, p: Any?, v: String) { json.put(key, v) }
     }
 
@@ -31,6 +31,10 @@ class PcImage(val folder: File) {
     /** File names in the media folder, or empty. */
     var cd by text("cd")
     var floppy by text("floppy")
+    /** The cards, see core/machine/library.h. Images from before version 0.8 do not name them. */
+    var video by text("video", "vga")
+    var sound by text("sound", "none")
+    var network by text("network", "none")
     var ramMb: Int
         get() = json.optInt("ram_mb", 64)
         set(v) { json.put("ram_mb", v) }
@@ -163,7 +167,7 @@ class Library(context: Context) {
 
     /** Puts an imported image into the list. */
     fun accept(i: Imported, name: String?, system: String?): PcImage {
-        if (!i.hasSettings) File(i.folder, "machine.json").writeText(JSONObject().put("name", name ?: i.suggestedName).put("system", system ?: "other").put("profile", "win98").put("disk", "disk.img").toString(2))
+        if (!i.hasSettings) File(i.folder, "machine.json").writeText(JSONObject().put("name", name ?: i.suggestedName).put("system", system ?: "other").put("profile", "win98").put("disk", "disk.img").put("video", "cirrus").put("sound", "sb16").toString(2))
         val image = PcImage(i.folder)
         image.second = ""  // these belong to the phone the image comes from
         image.cd = ""
@@ -178,7 +182,8 @@ class Library(context: Context) {
         val folder = temporaryFolder()
         Native.createDisk(File(folder, "disk.img").path, megabytes.toLong() shl 20)?.let { folder.deleteRecursively(); throw IOException(it) }
         File(folder, "machine.json").writeText(JSONObject().put("name", name).put("system", system).put("profile", "win98").put("disk", "disk.img")
-            .put("boot", if (cd.isEmpty()) "cda" else "dca").put("cd", cd).put("ram_mb", if (system.startsWith("win")) 128 else 64).toString(2))
+            .put("boot", if (cd.isEmpty()) "cda" else "dca").put("cd", cd).put("ram_mb", if (system == "freedos") 64 else 128)
+            .put("video", "cirrus").put("sound", "sb16").toString(2))
         return publish(folder, name)
     }
 

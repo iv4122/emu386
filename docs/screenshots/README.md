@@ -24,6 +24,11 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `phone-m2-freedos-files.png` | M2: programs of the FreeDOS image | phone * |
 | `checkit/sheet1.png` to `sheet4.png` | CheckIt 3.0: all 72 screens of its hardware tests at a glance. The single pictures are in the same folder | phone * |
 | `phone-m6-start-menu.png`, `phone-m6-cpu-z.png` | M6: Windows 98 in the app, upright, with the touch keyboard | phone |
+| `phone-m8-windows98.png` | M8: Windows 98 in the app, now 800x600 in 16-bit color | phone |
+| `phone-m8-internet.png` | M8: Internet Explorer shows a page from the internet, through the emulated network card | phone * |
+| `phone-m8-devices.png` | M8: Device Manager with the new graphics, network and sound cards | phone * |
+| `app-settings-cards.png` | M8: the settings of a PC, with its cards | phone |
+| `app-network.png` | M8: Linux uses the network | phone |
 | `app-new-disk.png` | M6: a new PC that will install Windows 98 from the CD | phone |
 | `phone-m6-sideways.png` | M6: Windows 98 with CPU-Z, held sideways | phone |
 | `pc-m5-windows98-setup.png`, `pc-m5-windows98-welcome.png` | M5: Windows 98 setup, and its first start | PC |
@@ -35,6 +40,6 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `pc-m2-freedos-installing.png` | M2: the FreeDOS installer writing to the virtual disk | PC |
 | `pc-m2-vga-256-colours.png` | M2: test picture in 320x400 with 256 colors | PC |
 
-\* The emulator ran on the phone as a command-line program and saved its own screen.
+\* Only the screen of the emulated PC. It was saved by the emulator itself.
 
 CheckIt's start screen is left out because it shows a serial number.

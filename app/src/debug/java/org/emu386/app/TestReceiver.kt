@@ -35,7 +35,7 @@ class TestReceiver : BroadcastReceiver() {
             "reset" -> library.reset(image())
             "set" -> image().run {
                 val value = i.getStringExtra("value")!!
-                when (name) { "second" -> second = value; "cd" -> cd = value; "floppy" -> floppy = value; else -> throw IllegalArgumentException("unknown setting $name") }
+                when (name) { "second" -> second = value; "cd" -> cd = value; "floppy" -> floppy = value; "video" -> video = value; "sound" -> sound = value; "network" -> network = value; else -> throw IllegalArgumentException("unknown setting $name") }
                 save()
             }
             "delete" -> library.delete(image())
