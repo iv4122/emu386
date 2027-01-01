@@ -7,7 +7,8 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 
 | File | Shows | Taken on |
 |---|---|---|
-| `app-list.png` | M6: the list of PCs | phone |
+| `app-list.png` | M7: the list of PCs | phone |
+| `app-settings.png` | M7: settings of a PC. New: *Processor*, compiler or interpreter | phone |
 | `app-list-menu.png` | M3: what can be done with a PC in the list | phone |
 | `app-freedos.png` | M3: FreeDOS in the app with the touch keyboard | phone |
 | `app-edit-landscape.png`, `app-keyboard-landscape.png` | M3: the FreeDOS editor sideways, without and with the keyboard | phone |
@@ -16,6 +17,7 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `app-checkit-benchmark.png` | M3: CheckIt's speed test in real time | phone |
 | `app-checkit-mouse.png` | M3: CheckIt's mouse test, passed with the touchpad | phone |
 | `phone-m0-speed-test.png` | M0: the test app after the 10-minute heat test | phone |
+| `phone-m7-speed-test.png` | M7: the 10-minute heat test, no loss of speed | phone |
 | `phone-m2-freedos-boot-menu.png` | M2: start menu of the FreeDOS image | phone * |
 | `phone-m2-freedos-started.png` | M2: FreeDOS started, with mouse and CD drivers | phone * |
 | `phone-m2-freedos-editor.png` | M2: the FreeDOS editor | phone * |

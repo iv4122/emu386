@@ -15,6 +15,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 8 | M4: complete Pentium processor with coprocessor, Linux | done, **M4 passed** |
 | 9 | M5: Windows 98 on the PC, `win98-test` image | done, **M5 passed** |
 | 10 | M6: Windows 98 on the phone | done, **M6 passed** |
+| 11 | M7: compiler for ARM64 | done, **M7 passed**, with one goal only partly reached |
 
 ---
 
@@ -363,3 +364,55 @@ for the PC inside. Windows then checks its disk. In the background the session i
 A block has 3 instructions on average, so jumps between blocks have to be very cheap. About 60 forms of instructions make up 90% of the work.
 
 **M6 passed.** Next is M7: the compiler for ARM64.
+
+## Iteration 11 - The compiler for ARM64 (M7) (2026-12-31)
+
+**Done**
+- **A compiler (JIT)** that turns the PC's x86 code into machine code of the phone: `core/jit/jit.cpp`, with its own small assembler, `core/jit/a64.h`.
+  It is on by default. A block of code is compiled after it has run 32 times; before that, and for rare instructions, the interpreter does the work.
+  Both can hand over to each other at every instruction.
+- **Compiled code does exactly the same as the interpreter**, and counts the same instructions. So the guest's clock, interrupts and disks are equal too.
+- The interpreter became faster as well: 83 instead of 68 million instructions/s in the Windows start.
+- **App 0.7:** new setting *Processor*: compiler, or interpreter only. If something goes wrong, this shows whether the compiler is the reason.
+- **`tests/test_jit.cpp`:** random programs run with the compiler and with the interpreter, and everything is compared. `tools/phone_cli.sh test` does it on the phone.
+- **`tests/jit_mutants.sh`:** puts 48 errors into the compiler, one at a time, and checks that the test finds each of them.
+- `tools/test.sh` now runs the processor tests for ARM64 with every block compiled at once.
+
+**How it works, in short**
+- The 8 registers of the guest stay in registers of the phone's processor. Flags are only worked out if something reads them.
+- Jumps between blocks lead directly from one piece of compiled code to the next. Other jumps go through a table.
+- Memory is accessed directly after a check of 5 instructions. Code that changes itself is noticed, and its blocks are dropped.
+- The memory for compiled code has two views, one to write and one to run. It is never writable and executable at the same address.
+
+**Findings**
+- *My random test was much weaker than it looked.* It said "all equal" for thousands of programs. Then I put errors into the compiler on purpose, and 13 of 48 were not
+  found. The reason: two of three programs ended after some 20 instructions with an exception, or hung in a loop of 3 instructions. Now they go on in another place after
+  an exception. That gives 10 times as many jumps between blocks and 30 times as many exceptions. The better test found **two real errors** at once:
+  1. POPF that ends single-step mode did not end it. This would have hit debuggers and some copy protections.
+  2. After STI or MOV SS, a time slice could end some instructions too late, if exactly one instruction was left and something else had just happened.
+  Windows had installed without a difference before, so a complete installation alone would not have shown either of them.
+- *Windows' start is hard to speed up.* Most of its code runs only a few times, and a large part of the time it only waits: it reads the timer chip 13.6 million times and the
+  state of the screen 1.5 million times. Each of these leaves the compiled code.
+- *Windows forgets its address translations all the time.* So the table of jumps keeps its entries and only checks that the page is still in the same place.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Complete Windows 98 installation on the phone, 117,530 million instructions | **The disk is equal to the interpreter's to the last bit**, SHA-256 `7a420ed8...`. 14.3 minutes, 137 million instructions/s; the interpreter of M6 needed 27.6 minutes |
+| Random programs on the phone, compiler against interpreter | 60,000 programs, 490 million instructions, 1.16 million exceptions: all equal |
+| Errors put into the compiler on purpose | 48 of 48 found. With the first version of the test, 13 of 48 were missed |
+| PC tests in three builds | 13 of 13 passed in each. For ARM64, the processor tests run with every block compiled at once |
+| The app 0.7 on the phone, `tools/phone_app.sh` | 27 of 27 |
+| Windows start on the phone, command-line program | 600 million instructions in 3.6 to 3.7 s, **160 to 175 million/s**. Interpreter now 83, at the end of M6 68 |
+| Calculations on the phone | 1,080 (16-bit) and 1,470 (32-bit) million/s, **6 to 8 times** the interpreter |
+| Windows 98 in the app, `tools/phone_windows98.sh` | 10 of 10 starts. Desktop after **5.5 to 6.9 s**, with M6 9 to 12 s. The session survives the end of the app, the disk has no errors, CPU-Z works |
+| CheckIt on the phone, `tools/phone_checkit.sh` | 15 of 15 runs, the same pictures as with the interpreter |
+| Heat test, 10 minutes at full load | No loss: 1,084 and 1,473 million/s at the start, 1,084 and 1,472 at the end. Android reports no heat |
+
+**The goal "at least 4 times faster" is met for calculations, but not for the start of Windows.** That is about 2 times as fast as today's interpreter, and 2.4 times as fast as M6.
+
+**My mistake:** I installed the new app while a PC was running in it on the phone, opened by hand. For Windows that was a power cut. I had asked the app for its state, but in
+the same command as the installation. Now every script that installs or ends the app looks first, and refuses if a PC is running.
+
+**M7 passed.** Next is M8: 800x600 in 16-bit color, sound, network.

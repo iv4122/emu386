@@ -4,8 +4,8 @@ Goal: run Windows 98, then 2000/XP, on an Android phone with an emulator written
 See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHONE_REQUIREMENTS.md) and the [screenshots](docs/screenshots/README.md).
 
 **Now:** an Android app with a list of PCs. It runs FreeDOS with touch keyboard and mouse, and continues where you left off.
-The processor is a complete Pentium with coprocessor. **Windows 98 installs from its CD and runs on the phone**, about 12 seconds from the
-start to the desktop. Next is a compiler for ARM64 code that makes it several times faster (M7).
+The processor is a complete Pentium with coprocessor. **Windows 98 installs from its CD and runs on the phone**, about 6 seconds from the
+start to the desktop: a compiler turns the PC's code into ARM64 code. Next are 800x600 in 16-bit color, sound and network (M8).
 
 | | | | |
 |---|---|---|---|
@@ -38,7 +38,8 @@ wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_test386.sh  # once, 4 MB
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_linux.sh    # once, 38 MB, two small Linux CDs
 wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_freedos_image.sh   # once, after the first build: images/freedos
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh         # about one minute
-wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh full    # every CPU test on every build
+wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/test.sh full    # every CPU test on every build, about 15 minutes
+wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tests/jit_mutants.sh  # puts errors into the compiler, the test must find them
 ```
 It needs clang, lld, cmake, ninja, nasm, qemu-user, mtools, dosfstools, p7zip-full and the ARM64 cross libraries.
 
@@ -69,7 +70,7 @@ python tests/win98/install_in_app.py PICTURES CPUZ.iso   # installs it in the ap
 tools/phone_windows98.sh windows-98-se                   # the app: 10 starts, app killed, power cut, CPU-Z. About 5 minutes
 ```
 
-**Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `push`, `run`, `clean`.
+**Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `test` (compiler against interpreter), `push`, `run`, `clean`.
 
 **Phone app** (Git Bash; JDK 17 is not on the PATH, so it is named here):
 ```

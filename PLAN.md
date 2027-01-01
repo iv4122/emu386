@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M6 passed 2026-12-31. M7 (ARM64 JIT) is next. Version 12, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) on 2027-01-01. M8 (comfort) is next. Version 13, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -369,12 +369,28 @@ Passed on 2026-12-31. Windows 98 runs in the app, and it can be installed there 
 - **Windows gives every 32-bit program a data segment that grows down.** Such programs ran at a quarter of the speed until the quick memory check knew this kind too.
 - **The checksum of an installed disk** (117,530 million instructions) is now the strongest test there is. The JIT has to give the same one.
 
+### M7 results
+Passed on 2027-01-01. Code of the PC is compiled into ARM64 code, and does exactly the same as the interpreter.
+
+| Check | Result |
+|---|---|
+| Complete Windows 98 installation with compiled code, on the phone | **The disk has the same checksum** as with the interpreter. 14.3 minutes instead of 27.6 |
+| Random programs, compiler against interpreter | 60,000 on the phone, all equal. 48 of 48 errors put in on purpose were found |
+| Windows 98 in the app | 10 starts in a row, **desktop after 5.5 to 6.9 s**, disk clean |
+| CheckIt | 15 of 15 runs, the same pictures |
+| 10 minutes at full load | No loss of speed, no heat warning |
+| "At least 4x faster" | **Calculations: 6 to 8x. Start of Windows: only 2x** (160-175 million/s) |
+
+- **The goal of 4x is not met for the start of Windows.** Most of its code runs only a few times, and for much of the time it waits for the timer chip and the screen.
+  M11 (JIT round 2) starts here: faster devices, cheaper compiling, longer blocks.
+- **A test has to be tested.** Errors put in on purpose showed that the first random test missed 13 of 48. The better one found two real errors.
+
 ## 7. Speed targets
 
 | Stage | Guest speed on the phone *(estimate)* | What to expect |
 |---|---|---|
 | Interpreter (M6) | **Measured: 57-130 million instructions/s** | Windows 98 is usable: desktop after 9 s, 12 s on the first start of a day |
-| JIT (M7) | 250-500 million instructions/s | Windows 98 comfortable |
+| JIT (M7) | **Measured: 140-175 million instructions/s in the Windows start, 1,100-1,500 in calculations** (the estimate was 250-500) | Windows 98 comfortable |
 | JIT round 2 (M11) | 400 million/s or more, sustained | Windows 2000 fine; **XP only a little above its minimum** and slow to boot |
 | Voodoo 2 (M14) | - | 640x480 games from about 1998, roughly 15-30 fps |
 | XP x64 (M16) | Not estimated | Slower and more memory-hungry than 32-bit XP. Decided after XP is measured in M13 |
@@ -392,7 +408,7 @@ This is a budget phone. A faster phone would mostly help XP and M15.
 | Protected mode | test386.asm (GPL-3) | Run as a separate ROM image, not linked in |
 | Ring-3 code, x87, MMX, SSE | Random 32-bit code run natively on this PC's i7 and compared | A real CPU as the reference, including 80-bit results |
 | System behavior | Trace comparison against Bochs | Faults, task switches, V86 |
-| JIT | Lockstep against the interpreter, on the phone through adb | Also under qemu-aarch64 on the PC |
+| JIT | Random programs compared with the interpreter (`tools/phone_cli.sh test` on the phone, `tests/test_jit.cpp` under qemu-aarch64). Errors put in on purpose must be found (`tests/jit_mutants.sh`). Checksum of a complete Windows installation | The interpreter does the same with the same number of instructions |
 | USB, ACPI | Linux guest first, Windows second | Linux logs say what went wrong, Windows does not |
 | 3D | Software rasterizer as the reference, GPU output compared with it | SVGA II also has bare-metal sample programs in VMware's developer kit |
 | Disk images | Checksum of the original before and after use; kill the app during disk writes and check the disk | The original must never change |
@@ -473,7 +489,7 @@ CPU-Z is free, and I download it from its maker, cpuid.com, in M5 (Windows 98), 
 | Debugging Windows takes far longer than the coding | High | Repeatable clock, trace comparison, snapshots; Linux boots first |
 | XP is too slow to be pleasant on this phone | High | M11 speed gate before starting it; Windows 2000 as the practical NT system |
 | Shader-based Direct3D 9 is slow or incomplete | High | M14 already covers the older games; M15 starts with fixed-function 3D |
-| JIT is correct in tests but fails in long sessions | Medium | Lockstep mode stays in the app as a debug option |
+| JIT is correct in tests but fails in long sessions | Medium | The app can run a PC with the interpreter only, to compare. Lockstep runs are made with the command-line program |
 | New hardware breaks an older Windows | Medium | Frozen profiles, and all earlier systems re-tested at each milestone |
 | Phone heats up and slows down | Medium | Sleep when the guest is idle, 10-minute tests |
 | Android refuses JIT memory | Low | Settled in M0 |
