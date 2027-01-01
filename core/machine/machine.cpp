@@ -15,6 +15,7 @@ Machine::Machine(MachineConfig c)
     config.bios.resize((config.bios.size() + 0xFFFF) & ~size_t(0xFFFF), 0xFF);
     if (config.sound == SoundCard::Sb16) sb16 = std::make_unique<Sb16>(*this);
     if (config.network == NetworkCard::Rtl8029) network = std::make_unique<Rtl8029>(*this, config.nat);
+    if (config.usb == UsbController::Uhci) usb = std::make_unique<Uhci>(*this, std::move(config.stick));
     map_io(&misc, 0x80, 1);
     map_io(&misc, 0x92, 1);
     map_io(&misc, 0xF0, 1);
@@ -40,6 +41,7 @@ void Machine::reset() {
     fw_cfg.reset();
     if (sb16) sb16->reset();
     if (network) network->reset();
+    if (usb) usb->reset();
     cpu.set_a20(true);
     cpu.irq_line = false;
     cpu.reset();
@@ -64,6 +66,21 @@ void Machine::run_for(uint64_t ns) {
     }
     audio.update();
 }
+
+void Machine::key(uint16_t code, bool down) {
+    UsbKeyboard* other = usb ? usb->keyboard() : nullptr;
+    // A key goes up on the keyboard on which it went down
+    if (other && (!down || usb->keyboard_ready()) && other->key(code, down)) return;
+    keyboard.key(code, down);
+}
+void Machine::point(int x, int y, int wheel, int buttons) {
+    if (!usb) return;
+    // Windows 98 ignores the wheel of a tablet, but not that of the PS/2 mouse beside it
+    const bool other = keyboard.has_wheel();
+    usb->tablet().point(x, y, other ? 0 : wheel, buttons);
+    if (other && wheel) keyboard.mouse(0, 0, wheel, 0);
+}
+bool Machine::typing() const { return usb && usb->keyboard_ready() ? usb->keyboard()->typing() : keyboard.typing(); }
 
 // --- memory
 

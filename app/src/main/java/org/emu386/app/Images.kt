@@ -31,10 +31,14 @@ class PcImage(val folder: File) {
     /** File names in the media folder, or empty. */
     var cd by text("cd")
     var floppy by text("floppy")
-    /** The cards, see core/machine/library.h. Images from before version 0.8 do not name them. */
+    var stick by text("stick")
+    /** The cards, see core/machine/library.h. Images from before version 0.8 do not name them, USB came with 0.9. */
     var video by text("video", "vga")
     var sound by text("sound", "none")
     var network by text("network", "none")
+    var usb by text("usb", "none")
+    /** "direct": the pointer goes to the finger, if the PC can do that. "touchpad": always like the touchpad of a laptop. */
+    var touch by text("touch", "direct")
     var ramMb: Int
         get() = json.optInt("ram_mb", 64)
         set(v) { json.put("ram_mb", v) }
@@ -103,15 +107,26 @@ class Library(context: Context) {
 
     fun mediaFiles(drive: String): List<File> = media.listFiles { f -> !f.name.startsWith(".") && isMedium(f, drive) }.orEmpty().sortedBy { it.name.lowercase() }
     fun medium(name: String): File? = File(media, File(name).name).takeIf { name.isNotEmpty() && it.isFile }
-    private fun isMedium(f: File, drive: String) = !f.name.endsWith(".changes") && (f.length() in FLOPPY_SIZES) == (drive == "floppy")
+    private fun isMedium(f: File, drive: String) = !f.name.endsWith(".changes") && kind(f, f.name) == drive
+    private fun kind(f: File, name: String) = when {
+        f.length() in FLOPPY_SIZES -> "floppy"
+        name.endsWith(".iso", ignoreCase = true) || isCd(f) -> "cd"
+        else -> "usb"
+    }
+    private fun isCd(f: File) = f.length() > 0x8800 && RandomAccessFile(f, "r").use { it.seek(0x8001); val b = ByteArray(5); it.readFully(b); String(b, Charsets.US_ASCII) == "CD001" }
 
-    /** Copies a CD or floppy image into the app and returns its file name. */
+    /** Copies the image of a CD, a floppy or a USB stick into the app and returns its file name. */
     fun addMedium(drive: String, name: String, from: InputStream, progress: Progress): String {
         val temporary = File(media, ".new-${System.nanoTime()}")
         try {
             copySparse(from, temporary, progress)
-            if (!isMedium(temporary, drive)) throw IOException(if (drive == "floppy") "This is not a floppy disk image. Its size must be 360 KB, 720 KB, 1.2 MB, 1.44 MB or 2.88 MB." else "This looks like a floppy disk, not like a CD.")
-            if (drive == "cd" && temporary.length() % 2048 != 0L) throw IOException("This is not an ISO image. Other CD formats don't work yet.")
+            val kind = kind(temporary, name)
+            if (kind != drive) throw IOException(when (drive) {
+                "floppy" -> "This is not a floppy disk image. Its size must be 360 KB, 720 KB, 1.2 MB, 1.44 MB or 2.88 MB."
+                "cd" -> if (kind == "floppy") "This looks like a floppy disk, not like a CD." else "This is not an ISO image. Other CD formats don't work yet."
+                else -> "This is the image of a ${if (kind == "cd") "CD" else "floppy disk"}, not of a USB stick."
+            })
+            if (temporary.length() == 0L || temporary.length() % (if (drive == "cd") 2048 else 512) != 0L) throw IOException("This file is not complete, or not a plain image.")
             val clean = name.replace(Regex("[^A-Za-z0-9._ ()-]"), "_").trimStart('.').ifEmpty { "disk" }
             val file = free { n -> File(media, if (n == 1) clean else "${clean.substringBeforeLast('.')}-$n.${clean.substringAfterLast('.')}") }
             if (!temporary.renameTo(file)) throw IOException("can't write ${file.name}")
@@ -167,11 +182,12 @@ class Library(context: Context) {
 
     /** Puts an imported image into the list. */
     fun accept(i: Imported, name: String?, system: String?): PcImage {
-        if (!i.hasSettings) File(i.folder, "machine.json").writeText(JSONObject().put("name", name ?: i.suggestedName).put("system", system ?: "other").put("profile", "win98").put("disk", "disk.img").put("video", "cirrus").put("sound", "sb16").toString(2))
+        if (!i.hasSettings) File(i.folder, "machine.json").writeText(JSONObject().put("name", name ?: i.suggestedName).put("system", system ?: "other").put("profile", "win98").put("disk", "disk.img").put("video", "cirrus").put("sound", "sb16").put("usb", "uhci").toString(2))
         val image = PcImage(i.folder)
         image.second = ""  // these belong to the phone the image comes from
         image.cd = ""
         image.floppy = ""
+        image.stick = ""
         image.save()
         return publish(i.folder, image.name)
     }
@@ -183,7 +199,7 @@ class Library(context: Context) {
         Native.createDisk(File(folder, "disk.img").path, megabytes.toLong() shl 20)?.let { folder.deleteRecursively(); throw IOException(it) }
         File(folder, "machine.json").writeText(JSONObject().put("name", name).put("system", system).put("profile", "win98").put("disk", "disk.img")
             .put("boot", if (cd.isEmpty()) "cda" else "dca").put("cd", cd).put("ram_mb", if (system == "freedos") 64 else 128)
-            .put("video", "cirrus").put("sound", "sb16").toString(2))
+            .put("video", "cirrus").put("sound", "sb16").put("usb", "uhci").toString(2))
         return publish(folder, name)
     }
 

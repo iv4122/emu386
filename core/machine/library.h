@@ -17,6 +17,7 @@ template <class T> struct CardName { T card; const char* name; };
 constexpr CardName<VideoCard> kVideoCards[] = {{VideoCard::Vga, "vga"}, {VideoCard::Cirrus, "cirrus"}};
 constexpr CardName<SoundCard> kSoundCards[] = {{SoundCard::None, "none"}, {SoundCard::Sb16, "sb16"}};
 constexpr CardName<NetworkCard> kNetworkCards[] = {{NetworkCard::None, "none"}, {NetworkCard::Rtl8029, "rtl8029"}};
+constexpr CardName<UsbController> kUsbControllers[] = {{UsbController::None, "none"}, {UsbController::Uhci, "uhci"}};
 template <class T, size_t N> bool find_card(const CardName<T> (&all)[N], const std::string& name, T& out) {
     for (const auto& c : all) if (name == c.name) { out = c.card; return true; }
     return false;
@@ -33,6 +34,7 @@ struct ImageInfo {
     VideoCard video = VideoCard::Vga;
     SoundCard sound = SoundCard::None;
     NetworkCard network = NetworkCard::None;
+    UsbController usb = UsbController::None;
     std::string disk_path() const { return folder + "/" + disk; }
     std::string changes_path() const { return folder + "/changes.emu"; }
 };

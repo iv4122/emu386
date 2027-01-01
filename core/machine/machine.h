@@ -20,23 +20,26 @@
 #include "../devices/sb16.h"
 #include "../devices/vga.h"
 #include "../disk/disk.h"
+#include "../usb/uhci.h"
 #include "clock.h"
 
 namespace emu {
 
 enum class SoundCard : uint8_t { None, Sb16 };
 enum class NetworkCard : uint8_t { None, Rtl8029 };
+enum class UsbController : uint8_t { None, Uhci };
 
 struct MachineConfig {
     uint32_t ram_mb = 64;
-    std::string boot = "cda";  // boot order: c = hard disk, d = CD, a = floppy
-    std::unique_ptr<Disk> hard_disk[2], cd, floppy[2];
+    std::string boot = "cda";  // boot order: c = hard disk, d = CD, a = floppy, u = USB stick
+    std::unique_ptr<Disk> hard_disk[2], cd, floppy[2], stick;
     std::vector<uint8_t> bios, vga_bios;
     int64_t start_time = 928281600;  // clock at power-on, seconds since 1970 in local time (2 June 1999)
     uint32_t mips = 100;             // guest speed that the guest clock is based on
     VideoCard video = VideoCard::Vga;
     SoundCard sound = SoundCard::None;
     NetworkCard network = NetworkCard::None;
+    UsbController usb = UsbController::None;  // needed for the stick
     Nat::Options nat;
     std::function<void(char)> bios_log;
 };
@@ -62,7 +65,12 @@ public:
     bool load_state(const std::string& path, std::string& error);
     static bool state_note(const std::string& path, std::string& note, std::string& error);
     uint64_t fingerprint();  // equal if two machines are in the same state, apart from their disks
-    std::array<Disk*, 5> media();  // two hard disks, CD, two floppies. Null: none
+    std::array<Disk*, 6> media();  // two hard disks, CD, two floppies, USB stick. Null: none
+
+    // From the user, see Keyboard. They go to the USB devices, if the guest uses these
+    void key(uint16_t code, bool down);
+    void point(int x, int y, int wheel, int buttons);  // the finger, see UsbTablet::point
+    bool typing() const;           // the guest has not fetched all key codes yet
 
     void set_shadow(int block, bool read_ram, bool write_ram);  // 16 KB blocks from C0000
     void set_a20(int source, bool open);                        // opened by either the keyboard controller or port 92h
@@ -121,6 +129,7 @@ public:
     Misc misc;
     std::unique_ptr<Sb16> sb16;  // null: none
     std::unique_ptr<Rtl8029> network;
+    std::unique_ptr<Uhci> usb;
 };
 
 }  // namespace emu

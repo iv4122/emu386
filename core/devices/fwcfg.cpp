@@ -18,6 +18,7 @@ FwCfg::FwCfg(Machine& m) {
         if (c == 'c') order += ide + "0/disk@0\n" + ide + "0/disk@1\n";
         if (c == 'd') order += ide + "1/disk@0\n";
         if (c == 'a') order += "/pci@i0cf8/isa@1/fdc@03f0/floppy@0\n";
+        if (c == 'u') order += "/pci@i0cf8/usb@1,2/storage@2/channel@0/disk@0,0\n";
     }
     order += "HALT\n";  // nothing else is tried
     std::vector<uint8_t> text(order.begin(), order.end());

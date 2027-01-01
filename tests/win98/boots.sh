@@ -7,7 +7,7 @@ src=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 [ -z "$pictures" ] || mkdir -p "$pictures"
 setting() { local v; v=$(sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",]*\).*/\1/p" "$image/machine.json"); echo "${v:-$2}"; }
-disk=$image/$(setting disk disk.img); hardware="--ram $(setting ram_mb 64) --video $(setting video vga) --sound $(setting sound none) --network $(setting network none)"
+disk=$image/$(setting disk disk.img); hardware="--ram $(setting ram_mb 64) --video $(setting video vga) --sound $(setting sound none) --network $(setting network none) --usb $(setting usb none)"
 [ -f "$image/changes.emu" ] && cp "$image/changes.emu" "$work/changes.emu"
 bad=0
 for ((n = 1; n <= times; n++)); do

@@ -31,7 +31,8 @@ const char* const kUsage = R"(Usage:
 
 Options:
   --hdb FILE  --cd FILE  --fda FILE  --fdb FILE   more drives (original files are never changed)
-  --boot ORDER      c = hard disk, d = CD, a = floppy, for example "dc"
+  --stick FILE      a disk image in the second USB socket
+  --boot ORDER      c = hard disk, d = CD, a = floppy, u = USB stick, for example "dc"
   --ram MB          memory
   --mips N          guest speed in million instructions per second (default 100)
   --state FILE      continue from a saved state. Memory size and disks must be the same as before
@@ -40,6 +41,7 @@ Options:
   --video CARD      vga: standard VGA. cirrus: Cirrus Logic GD5446, up to 1280x1024 and 16 million colors
   --sound CARD      none, or sb16: Sound Blaster 16
   --network CARD    none, or rtl8029: NE2000 compatible card, with the Internet connection of this PC behind it
+  --usb CONTROLLER  none, or uhci: USB 1.1 with a tablet, which brings the pointer to a place on the screen
   --local           for tests: 10.0.2.2 in the network leads to this PC itself
   --wav FILE        write everything that can be heard into a sound file
   --firmware DIR    folder with bios.bin, vgabios.bin and vgabios-cirrus.bin
@@ -57,14 +59,17 @@ const char* const kCommands = R"(  run SECONDS            let guest time pass
   off SECONDS            until the guest has switched itself off, fails after SECONDS of guest time
   idle SECONDS           until the guest has had almost nothing to do for 3 seconds, fails after SECONDS of guest time
   key NAME [SECONDS]     for example enter, f8, down, ctrl+alt+delete. Held down for SECONDS
-  mouse DX DY [BUTTONS]  move the mouse right and down. BUTTONS is held from now on: 1 left, 2 right, 4 middle
+  mouse DX DY [BUTTONS [WHEEL]]  move the mouse right and down. BUTTONS is held from now on: 1 left, 2 right, 4 middle. WHEEL: up is positive
+  touch X Y [BUTTONS [WHEEL]]    the same with the USB tablet, to this pixel of the screen. Fails if the guest has no driver for it
   text                   print the screen
   shot FILE.png          save a picture
   fda FILE, cd FILE      change the medium ("none" = empty)
+  stick FILE             change what is in the second USB socket ("none" = empty, "keyboard" = a USB keyboard)
   state FILE             save the state of the machine, to go on from there later (--state)
   status                 guest time, disk activity, CPU state
   memory ADDRESS COUNT   show guest memory, numbers in hex
   video                  show the registers of the graphics card
+  usb                    show what is connected
   quit
 )";
 
@@ -139,16 +144,16 @@ struct Session {
         host_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
     }
     void press(const std::vector<uint16_t>& codes, double seconds = 0) {
-        for (uint16_t c : codes) m().keyboard.key(c, true);
+        for (uint16_t c : codes) m().key(c, true);
         run(uint64_t(seconds * 1e9));
         settle();
-        for (auto it = codes.rbegin(); it != codes.rend(); ++it) m().keyboard.key(*it, false);
+        for (auto it = codes.rbegin(); it != codes.rend(); ++it) m().key(*it, false);
         settle();
     }
     void settle() {  // lets the guest fetch the key codes
         for (int n = 0; n < 200; n++) {
             run(10 * kMillisecond);
-            if (!m().keyboard.typing()) break;
+            if (!m().typing()) break;
         }
         run(10 * kMillisecond);
     }
@@ -258,10 +263,27 @@ bool run_command(Session& s, const std::string& line) {
         }
         s.press(codes, seconds);
     } else if (verb == "mouse") {
-        int dx = 0, dy = 0, buttons = 0;
-        const int n = std::sscanf(rest.c_str(), "%d %d %d", &dx, &dy, &buttons);
-        if (n >= 2) s.m().keyboard.mouse(dx, -dy, 0, buttons);
+        int dx = 0, dy = 0, buttons = 0, wheel = 0;
+        const int n = std::sscanf(rest.c_str(), "%d %d %d %d", &dx, &dy, &buttons, &wheel);
+        if (n >= 2) s.m().keyboard.mouse(dx, -dy, -wheel, buttons);
         result(n >= 2, rest);
+    } else if (verb == "touch") {
+        int x = 0, y = 0, buttons = 0, wheel = 0;
+        const int n = std::sscanf(rest.c_str(), "%d %d %d %d", &x, &y, &buttons, &wheel);
+        Frame f;
+        s.m().vga.render(f);
+        const bool ok = n >= 2 && s.m().usb && s.m().usb->pointer_ready();
+        if (ok) s.m().point(pointer_place(x, f.width), pointer_place(y, f.height), wheel, buttons);
+        result(ok, line);
+    } else if (verb == "usb") {
+        std::fputs(s.m().usb ? s.m().usb->describe().c_str() : "no USB\n", stdout);
+    } else if (verb == "stick") {
+        std::string error = "no USB";
+        std::unique_ptr<Disk> d;
+        const bool ok = s.m().usb && (rest == "none" || rest == "keyboard" || (d = open_medium(rest, false, error)));
+        result(ok, error);
+        if (ok && rest == "keyboard") s.m().usb->plug_keyboard();
+        else if (ok) s.m().usb->plug_stick(std::move(d));
     } else if (verb == "state") {
         std::string error;
         const bool ok = s.m().save_state(rest, "", error);
@@ -404,6 +426,7 @@ int main(int argc, char** argv) {
         if (info.system.rfind("win", 0) == 0) info.ram_mb = 128;
         info.video = VideoCard::Cirrus;
         info.sound = SoundCard::Sb16;
+        info.usb = UsbController::Uhci;
         const long mb = std::atol(args[2].c_str());
         if (mb < 1 || mb > 130000) return fail("the size must be 1 to 130000 MB");
         if (mkdir(info.folder.c_str(), 0755) != 0) return fail(info.folder + ": " + std::strerror(errno));
@@ -428,7 +451,7 @@ int main(int argc, char** argv) {
         else if (a == "--now") present = true;
         else if (a == "--local") config.nat.local = true;
         else if (a.rfind("--", 0) == 0) {
-            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--network"};
+            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--network", "--usb", "--stick"};
             bool known = false;
             for (const char* k : kKnown) known |= a == k;
             if (!known || n + 1 == args.size()) return fail("bad option " + a + ", see --help");
@@ -445,6 +468,7 @@ int main(int argc, char** argv) {
             config.video = info.video;
             config.sound = info.sound;
             config.network = info.network;
+            config.usb = info.usb;
             disk = info.disk_path();
             changes = info.changes_path();
         }
@@ -457,9 +481,9 @@ int main(int argc, char** argv) {
         to = open_medium(options[name], cd, error);
         return to != nullptr;
     };
-    if (!medium("hdb", config.hard_disk[1], false) || !medium("cd", config.cd, true) || !medium("fda", config.floppy[0], false) || !medium("fdb", config.floppy[1], false)) return fail(error);
+    if (!medium("hdb", config.hard_disk[1], false) || !medium("cd", config.cd, true) || !medium("fda", config.floppy[0], false) || !medium("fdb", config.floppy[1], false) || !medium("stick", config.stick, false)) return fail(error);
     if (!options["boot"].empty()) config.boot = options["boot"];
-    if (config.boot.find_first_not_of("cda") != std::string::npos) return fail("--boot takes the letters c, d and a");
+    if (config.boot.find_first_not_of("cdau") != std::string::npos) return fail("--boot takes the letters c, d, a and u");
     if (!options["ram"].empty()) config.ram_mb = uint32_t(std::atoi(options["ram"].c_str()));
     if (config.ram_mb < 2 || config.ram_mb > 1024) return fail("--ram must be 2 to 1024");
     if (!options["mips"].empty()) config.mips = uint32_t(std::atoi(options["mips"].c_str()));
@@ -467,6 +491,8 @@ int main(int argc, char** argv) {
     if (!options["video"].empty() && !find_card(kVideoCards, options["video"], config.video)) return fail("--video must be vga or cirrus");
     if (!options["sound"].empty() && !find_card(kSoundCards, options["sound"], config.sound)) return fail("--sound must be none or sb16");
     if (!options["network"].empty() && !find_card(kNetworkCards, options["network"], config.network)) return fail("--network must be none or rtl8029");
+    if (!options["usb"].empty() && !find_card(kUsbControllers, options["usb"], config.usb)) return fail("--usb must be none or uhci");
+    if (config.stick && config.usb == UsbController::None) return fail("--stick needs --usb uhci");
     if (!options["jit"].empty()) setenv("EMU386_JIT", options["jit"].c_str(), 1);
     if (!options["firmware"].empty()) firmware = options["firmware"];
     if (!read_file(firmware + "/bios.bin", config.bios) || !read_file(firmware + "/" + vga_bios_file(config.video), config.vga_bios)) return fail("no bios.bin and " + std::string(vga_bios_file(config.video)) + " in " + firmware);

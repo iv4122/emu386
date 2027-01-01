@@ -59,7 +59,7 @@ void Runner::send_keys() {
         const auto [code, down] = keys_.front();
         if (!down && modifier(code) && now < release_ && !idle_) return;
         if (down && !modifier(code)) release_ = now + kHeld;
-        machine_->keyboard.key(code, down);
+        machine_->key(code, down);
     }
 }
 
@@ -85,6 +85,15 @@ void Runner::set_floppy(int drive, std::unique_ptr<Disk> disk) {
     call([this, drive, shared](Machine& m) {
         std::lock_guard lock(media_mutex_);
         m.floppy.set_disk(drive, std::move(*shared));
+        return true;
+    });
+}
+
+void Runner::set_stick(std::unique_ptr<Disk> disk) {
+    auto shared = std::make_shared<std::unique_ptr<Disk>>(std::move(disk));
+    call([this, shared](Machine& m) {
+        std::lock_guard lock(media_mutex_);
+        if (m.usb) m.usb->plug_stick(std::move(*shared));
         return true;
     });
 }
@@ -191,6 +200,7 @@ void Runner::loop() {
                 std::lock_guard status(status_mutex_);
                 status_.paused = paused_;
                 status_.off = stopped;
+                status_.pointer = m.usb && m.usb->pointer_ready();
                 status_.guest_ms = m.clock.now() / kMillisecond;
                 status_.sectors_read = m.ide.sectors_read();
                 status_.sectors_written = m.ide.sectors_written();

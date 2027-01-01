@@ -67,6 +67,10 @@ class SettingsActivity : BaseActivity() {
         card("Graphics card", VIDEO, image.video) { image.video = it }
         card("Sound card", SOUND, image.sound) { image.sound = it }
         card("Network", NETWORK, image.network) { image.network = it }
+        card("USB", USB, image.usb) { image.usb = it }
+        if (image.usb != "none") line("Touch", TOUCH.firstOrNull { it.first == image.touch }?.second ?: image.touch) {
+            choose("Touch", TOUCH.map { it.second }, TOUCH.indexOfFirst { it.first == image.touch }) { change { image.touch = TOUCH[it].first } }
+        }
         line("Speed", SPEEDS.firstOrNull { it.first == image.mips }?.second ?: "${image.mips} million instructions/s") {
             choose("Speed", SPEEDS.map { it.second }, SPEEDS.indexOfFirst { it.first == image.mips }) { change { image.mips = SPEEDS[it].first } }
         }
@@ -78,6 +82,7 @@ class SettingsActivity : BaseActivity() {
         }
         line("CD drive", image.cd.ifEmpty { "Empty" }) { chooseMedium("cd", image.cd) { hardware { image.cd = it } } }
         line("Floppy drive A:", image.floppy.ifEmpty { "Empty" }) { chooseMedium("floppy", image.floppy) { hardware { image.floppy = it } } }
+        if (image.usb != "none") line("USB stick", image.stick.ifEmpty { "None" }) { chooseMedium("usb", image.stick) { hardware { image.stick = it } } }
         val others = library.list().filter { it.folder != image.folder }
         line("Second hard disk", library.find(image.second)?.name ?: "None") {
             choose("Second hard disk", listOf("None") + others.map { it.name }, others.indexOfFirst { it.folder.name == image.second } + 1) { n -> hardware { image.second = if (n == 0) "" else others[n - 1].folder.name } }
@@ -97,6 +102,8 @@ class SettingsActivity : BaseActivity() {
         val VIDEO = listOf("cirrus" to "Cirrus Logic GD5446, up to 1024x768 in color", "vga" to "VGA, 640x480 with 16 colors")
         val SOUND = listOf("sb16" to "Sound Blaster 16", "none" to "None, only the PC speaker")
         val NETWORK = listOf("none" to "Off", "rtl8029" to "On: Realtek RTL8029, goes through this phone's connection")
+        val USB = listOf("uhci" to "On: exact touches and a USB stick", "none" to "Off")
+        val TOUCH = listOf("direct" to "The pointer goes to the finger", "touchpad" to "Like the touchpad of a laptop")
         val SPEEDS = listOf(0 to "As fast as this phone can", 5 to "5 million instructions/s, like a 386", 20 to "20 million instructions/s, like a 486", 50 to "50 million instructions/s")
         val PROCESSOR = listOf("Compiler (fast)", "Interpreter (slow, to compare if something goes wrong)")
         val BOOT = listOf("cda" to "Hard disk, then CD, then floppy", "dca" to "CD, then hard disk", "acd" to "Floppy, then hard disk")

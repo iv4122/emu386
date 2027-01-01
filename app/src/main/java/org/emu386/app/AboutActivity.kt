@@ -32,7 +32,8 @@ class AboutActivity : BaseActivity() {
                     }
                     part("Emu386 $version", "A PC emulator written from scratch.\nSource code: https://github.com/iv4122/emu386")
                     part("Where your disks are", "In the app's own folder on this phone. If you uninstall the app or clear its storage, Android deletes them too. Export the ones you want to keep.")
-                    part("Mouse", "Move: one finger on the picture. Left button: tap. Right button: tap with two fingers. Drag: tap, then touch again and move. Wheel: move two fingers up or down.")
+                    part("Touch", "If the system in the PC uses the USB pointer, it goes to your finger. Left button: tap. Right button: hold, or tap with two fingers. Drag: move the finger. Wheel: move two fingers up or down.")
+                    part("Touch like a touchpad", "For all other systems, or if you choose it in the menu. Move: one finger on the picture. Left button: tap. Right button: tap with two fingers. Drag: tap, then touch again and move. Wheel: move two fingers up or down.")
                     part("FreeDOS", "The FreeDOS disk holds the FreeDOS 1.4 system, free software mostly under the GNU GPL. Source code and licences: https://www.freedos.org")
                     part("SeaBIOS and SeaVGABIOS", "The PC starts with SeaBIOS and SeaVGABIOS, free software under the GNU LGPL, version 3. Source code: https://www.seabios.org. The changes made to them and the settings are part of this app's source code.")
                     part("Licence of SeaBIOS (LGPL)", asset("COPYING.LESSER"))

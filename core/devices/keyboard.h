@@ -16,7 +16,8 @@ public:
     // From the user. Keys are named by their scan code set 1 value, extended ones as 0xE0xx, Pause as 0xE11D.
     // A key that is held down repeats by itself, as on a real keyboard.
     void key(uint16_t code, bool down);
-    void mouse(int dx, int dy, int wheel, int buttons);  // dy grows upwards. Buttons: 1 left, 2 right, 4 middle
+    void mouse(int dx, int dy, int wheel, int buttons);  // dy and wheel grow upwards. Buttons: 1 left, 2 right, 4 middle
+    bool has_wheel() const { return id_ == 3 && reporting_; }  // the guest has turned it on
     bool typing() const { return !kbd_.empty(); }        // the guest has not fetched all key codes yet
 
     uint32_t io_read(uint16_t port, int size) override;

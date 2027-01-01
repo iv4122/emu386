@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -86,7 +87,14 @@ class MachineActivity : BaseActivity() {
                 }
             })
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-            setOnTouchListener(Touchpad(context, faster = !image.system.startsWith("win")) { dx, dy, wheel, buttons -> if (ready) Native.mouse(dx, dy, wheel, buttons) })
+            val touchpad = Touchpad(context, faster = !image.system.startsWith("win")) { dx, dy, wheel, buttons -> if (ready) Native.mouse(dx, dy, wheel, buttons) }
+            val touchscreen = Touchscreen(context) { x, y, wheel, buttons -> if (ready) Native.point(x, y, wheel, buttons) }
+            var now: View.OnTouchListener = touchpad
+            setOnTouchListener { v, e ->
+                // While a system starts, or has no driver for the tablet, it still has a PS/2 mouse.
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) now = if (image.touch == "direct" && ready && Native.pointerReady()) touchscreen else touchpad
+                now.onTouch(v, e)
+            }
         }
         keyboard = PcKeyboard(this) { code, down -> if (ready && mine) Session.key(code, down) }
         speed = label("", 12f, Ui.SOFT)
@@ -121,7 +129,7 @@ class MachineActivity : BaseActivity() {
         if (!wide) bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(16) })
         val buttons = listOf(
             iconButton(R.drawable.ic_keyboard, "Keyboard") { if (landscape) keyboardWantedWide = !keyboardWantedWide else keyboardWanted = !keyboardWanted; arrange() },
-            iconButton(R.drawable.ic_disc, "CD and floppy") { media() },
+            iconButton(R.drawable.ic_disc, "CD, floppy and USB stick") { media() },
             iconButton(R.drawable.ic_more, "Menu", ::menu),
         )
         for (b in buttons) bar.addView(b.apply { isFocusable = false }, LinearLayout.LayoutParams(barSize, barSize))  // the keys belong to the PC
@@ -232,9 +240,10 @@ class MachineActivity : BaseActivity() {
 
     private fun media() {
         if (!ready) return
-        dialog("CD and floppy").setItems(arrayOf("CD: ${image.cd.ifEmpty { "empty" }}", "Floppy A: ${image.floppy.ifEmpty { "empty" }}")) { _, n ->
-            val drive = if (n == 0) "cd" else "floppy"
-            chooseMedium(drive, if (n == 0) image.cd else image.floppy) { name ->
+        val drives = listOf(Triple("cd", "CD", image.cd), Triple("floppy", "Floppy A", image.floppy), Triple("usb", "USB stick", image.stick)).filter { it.first != "usb" || image.usb != "none" }
+        dialog("Insert or remove").setItems(drives.map { (drive, title, name) -> "$title: ${name.ifEmpty { if (drive == "usb") "none" else "empty" }}" }.toTypedArray()) { _, n ->
+            val (drive, _, current) = drives[n]
+            chooseMedium(drive, current) { name ->
                 Session.insert(library, drive, name) { error -> if (error != null) problem("$name can't be inserted", error) }
             }
         }.show()
@@ -246,11 +255,18 @@ class MachineActivity : BaseActivity() {
             fun item(text: String, action: () -> Unit) = menu.add(text).setOnMenuItemClickListener { action(); true }
             item("Ctrl+Alt+Del") { Session.combination(PcKeyboard.CTRL, PcKeyboard.ALT, PcKeyboard.DELETE) }
             item("Special keys…") { choose("Special keys", SPECIAL.map { it.first }, -1) { Session.combination(*SPECIAL[it].second) } }
+            if (image.usb != "none") item(if (image.touch == "direct") "Use the screen as a touchpad" else "Pointer goes to the finger") { switchTouch() }
             item("Pause and close") { goBack() }
             item("Reset…") { confirm("Reset the PC?", "Like the reset button: unsaved work in the PC is lost.", "Reset") { Native.reset() } }
             item("Switch off…") { confirm("Switch off the PC?", "Like pulling the plug: unsaved work in the PC is lost. It is better to shut down the system in the PC first.", "Switch off", ::off) }
             show()
         }
+    }
+
+    private fun switchTouch() {
+        image.touch = if (image.touch == "direct") "touchpad" else "direct"
+        image.save()
+        if (image.touch == "direct" && !Native.pointerReady()) Toast.makeText(this, "This works as soon as the system in the PC uses the USB pointer", Toast.LENGTH_LONG).show()
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {

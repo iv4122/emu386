@@ -17,6 +17,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 10 | M6: Windows 98 on the phone | done, **M6 passed** |
 | 11 | M7: compiler for ARM64 | done, **M7 passed**, with one goal only partly reached |
 | 12 | M8: 800x600 in color, sound, network | done, **M8 passed** |
+| 13 | M9: USB, final Windows 98 images | done, **M9 passed** |
 
 ---
 
@@ -468,3 +469,50 @@ the same command as the installation. Now every script that installs or ends the
 **Known limits:** MIDI port and recording are silent. The network has IPv4 only and accepts no connections from outside.
 
 **M8 passed.** Next is M9: USB.
+
+## Iteration 13 - USB and the final Windows 98 images (M9) (2027-01-01)
+
+**Done**
+- **USB 1.1 controller** of the PIIX3 chip (`core/usb/uhci.cpp`) with two sockets. In the first one is always a **tablet** (`hid.cpp`): it says where the finger is,
+  not how far it has moved. In the second one can be a **USB stick** (`stick.cpp`) with a disk image in it, or for tests a keyboard.
+- **The pointer goes where you touch.** Tap to click, hold for the right button, move to drag, two fingers to scroll. As long as the system in the PC has no driver
+  for the tablet, the picture is a touchpad as before. You can also choose the touchpad for good.
+- **USB stick in the app**: in the settings of a PC, or put in and pulled out while it runs. The original file is never changed, like all disks.
+- **Each image says whether it has USB** (`machine.json`). Images from before keep their old hardware; saved sessions of version 0.8 go on.
+- **Final images `win98-clean` and `win98-ready`**, both made in one go by `tools/make_windows98_image.sh`. They replace `win98-test`.
+- **App 0.9.** New tests: `test_usb` plays a driver (also with mistakes, damaged sessions and 20,000 random packets), Linux with tablet, keyboard and stick,
+  DOS started from the stick, and real taps on the glass of the phone.
+
+**Findings**
+- *Windows 98 refused the controller at first.* Its driver does not accept the first revision of this chip. Now it is the second one.
+- *The pointer was always one step behind.* The BIOS clears a bit that lets USB interrupts through, and Windows relies on it being set. It no longer matters.
+- *Clicks went to the old place.* If one message says "moved" and "pressed", Windows 98 presses first. Now these are two messages.
+- *The wheel of a USB tablet does nothing in Windows 98, but that of the old mouse does.* A small test program of my own showed it. Both are connected, so the
+  wheel now goes through the old mouse. Before that I had believed for a while that no wheel works at all, because I had turned it up at the top of a page.
+- *That repair broke something else:* after the wheel had turned, touches moved the arrow but no longer clicked. Windows keeps the wheel in mind until the old mouse
+  says something else. Now an empty message follows. I saw it only while taking pictures for the documentation; the tests check it now.
+- *Drawing in Paint showed that lines ended too early.* The app let go of the button where the finger had last moved, not where it left the glass.
+- *One of my checks said "ok" although the wrong program had opened.* It now looks whether the window on the picture is really CPU-Z.
+- *USB sticks:* Windows 98 finds the stick, but its CD has no driver for it. DOS (through the BIOS) and Linux read and write it.
+- *Linux needs `tsc=reliable` here.* Without ACPI it compares its clock with the old timer chip and may end in a storm of timer interrupts. ACPI comes in M11.
+- *This PC ran out of memory during the work.* Both installations and the tests were stopped after 10 minutes and had to start again.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Complete Windows 98 installation with USB, both images | PC with the interpreter and phone with the compiler: **the same disks to the last bit**, `win98-clean` SHA-256 `e01792f3...`, `win98-ready` `9b490ed3...`. 16.5 and 15.6 minutes. One change came after that, the empty message after the wheel. The installation uses only the keyboard |
+| `win98-clean` and `win98-ready` on the PC | 10 of 10 starts each, disk clean, ScanDisk finds no error, CPU-Z 200.00 MHz |
+| The same two in the app, `tools/phone_windows98.sh` | 10 of 10 starts each, desktop after **6.5 to 8.4 s**, no gap in the sound, the session survives the end of the app, disk clean, CPU-Z opens by touch |
+| Touch | **The arrow is exactly where the finger is**, at 10 of 10 places, with the phone upright and on its side. On the PC at 97 places, except for the top line of the screen, where Windows itself puts it one line lower, also with the old mouse |
+| Linux | Finds and uses tablet, keyboard and stick; reads 8 MB from the stick, writes 4 MB |
+| Windows 98 | Finds and uses tablet and keyboard. Finds the stick, but has no driver for it |
+| DOS | Starts from the stick, or uses it as drive D |
+| Sessions | A Windows session saved in the middle of a drag goes on exactly like one that was never interrupted |
+| PC tests in three builds | 21 of 21 passed in each |
+| The app 0.9, `tools/phone_app.sh` | 38 of 38 |
+| Load while Windows is idle | 16.3% of one core with USB, 16.1% without |
+
+**Known limits:** no driver for USB sticks on the Windows 98 CD. Windows 98 offers no standby on this PC. Real USB devices plugged into the phone would be M10.
+
+**M9 passed.** With it, stage A (Windows 98) is complete in its final form. Next is M10 (real USB devices, optional) or M11 (newer processor and ACPI for Windows 2000 and XP).

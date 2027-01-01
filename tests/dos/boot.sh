@@ -27,6 +27,16 @@ jemm() {  # jemm ENTRY: a start menu entry with a memory manager, which runs DOS
         $emu "$image" --temporary --firmware "$src/firmware" --mips 25 --commands > "$work/jemm$1.log" 2>&1
     then echo "ok    memory manager, entry $1"; else echo "FAIL  memory manager, entry $1"; cat "$work/jemm$1.log"; fi
 }
+stick() {  # starts from a USB stick, and uses one as a second disk
+    cp --sparse=always "$image/disk.img" "$work/stick.img"
+    if printf '%s\n' 'wait 30 Load FreeDOS (normal)' 'key enter' 'wait 90 C:\>' 'run 0.5' 'type echo stick > c:\\here.txt\n' 'run 1' 'type cls\n' 'type type c:\\here.txt\n' 'run 1' 'wait 5 stick' usb 'type halt\n' 'off 20' |
+        $emu --usb uhci --stick "$work/stick.img" --boot u --firmware "$src/firmware" --mips 25 --commands > "$work/stick.log" 2>&1 &&
+        grep -q 'stick, .* read, [1-9][0-9]* written' "$work/stick.log"
+    then echo "ok    USB stick"; else echo "FAIL  USB stick"; cat "$work/stick.log"; fi
+    if printf '%s\n' 'wait 30 Load FreeDOS (normal)' 'key enter' 'wait 90 C:\>' 'run 0.5' 'type cls\n' 'type copy /b c:\\kernel.sys d:\\new.sys\n' 'run 3' 'type fc /b c:\\kernel.sys d:\\new.sys\n' 'run 4' 'wait 5 No differences' 'type halt\n' 'off 20' |
+        $emu "$image" --temporary --usb uhci --stick "$work/stick.img" --firmware "$src/firmware" --mips 25 --commands > "$work/stick2.log" 2>&1
+    then echo "ok    USB stick as drive D"; else echo "FAIL  USB stick as drive D"; cat "$work/stick2.log"; fi
+}
 ten_boots() {  # each boot adds a line to a file, then switches off
     local last=10; [ "$mode" = quick ] && last=2
     for ((n = 1; n <= last; n++)); do
@@ -43,6 +53,7 @@ ten_boots() {  # each boot adds a line to a file, then switches off
     if [ "$mode" = all ]; then
         jemm 1 &
         jemm 2 &
+        stick &
         run floppy-720k 'FreeDOS 1.4' --fda "$media/FloppyEdition/720k/x86BOOT.img" --boot a &
         run floppy-1200k 'FreeDOS 1.4' --fda "$media/FloppyEdition/120m/x86BOOT.img" --boot a &
         run cd-floppy-emulation 'preferred language' --cd "$legacy" --boot d &

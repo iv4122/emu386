@@ -45,10 +45,10 @@ abstract class BaseActivity : Activity() {
         if (bytes > library.freeSpace() - (300L shl 20)) throw IOException("This needs ${sizeText(bytes)}, but only ${sizeText(library.freeSpace())} are free.")
     }
 
-    /** Lets the user choose a CD or floppy, or add one. The result is a name for Library.medium, empty for an empty drive. */
+    /** Lets the user choose a CD, a floppy or a USB stick, or add one. The result is a name for Library.medium, empty for an empty drive. */
     fun chooseMedium(drive: String, current: String, then: (String) -> Unit) {
         val names = library.mediaFiles(drive).map { it.name }
-        choose(if (drive == "cd") "CD drive" else "Floppy drive A:", listOf("Empty") + names + "Add a file…", if (current.isEmpty()) 0 else names.indexOf(current) + 1) { n ->
+        choose(when (drive) { "cd" -> "CD drive"; "usb" -> "USB stick"; else -> "Floppy drive A:" }, listOf(if (drive == "usb") "None" else "Empty") + names + "Add a file…", if (current.isEmpty()) 0 else names.indexOf(current) + 1) { n ->
             when {
                 n == 0 -> then("")
                 n <= names.size -> then(names[n - 1])

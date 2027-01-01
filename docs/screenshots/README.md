@@ -29,6 +29,10 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `phone-m8-devices.png` | M8: Device Manager with the new graphics, network and sound cards | phone * |
 | `app-settings-cards.png` | M8: the settings of a PC, with its cards | phone |
 | `app-network.png` | M8: Linux uses the network | phone |
+| `phone-m9-paint.png` | M9: Paint in Windows 98, drawn by touching the screen | phone |
+| `phone-m9-devices.png` | M9: Device Manager with the USB controller and the tablet ("HID-compliant mouse") | phone * |
+| `app-usb-stick.png` | M9: a CD, a floppy or a USB stick can be put in while the PC runs | phone |
+| `app-settings-usb.png` | M9: settings of a PC, with USB and touch | phone |
 | `app-new-disk.png` | M6: a new PC that will install Windows 98 from the CD | phone |
 | `phone-m6-sideways.png` | M6: Windows 98 with CPU-Z, held sideways | phone |
 | `pc-m5-windows98-setup.png`, `pc-m5-windows98-welcome.png` | M5: Windows 98 setup, and its first start | PC |

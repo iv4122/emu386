@@ -86,7 +86,12 @@ void Keyboard::fill() {
         buffer_ = v;
         from_controller_ = from_mouse_ = false;
     } else {
-        if (aux_.empty() && reporting_ && !remote_ && !wrap_) mouse_packet();
+        if (aux_.empty() && reporting_ && !remote_ && !wrap_) {
+            const bool wheel = id_ == 3 && wheel_;
+            mouse_packet();
+            // "And now nothing": if the last news of this mouse is about its wheel, Windows 98 loses the clicks of the USB tablet
+            if (wheel) aux_.insert(aux_.end(), {uint8_t(8 | (buttons_ & 7)), 0, 0, 0});
+        }
         if (aux_.empty() || mode_ & M_AUX_OFF) return;
         buffer_ = aux_.front();
         aux_.pop_front();

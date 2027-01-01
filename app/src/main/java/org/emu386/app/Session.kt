@@ -38,7 +38,7 @@ object Session {
             val options = JSONObject().put("folder", new.folder.path).put("mips", new.mips).put("interpret", if (new.interpret) 1 else 0)
                 .put("time", (now + TimeZone.getDefault().getOffset(now)) / 1000)
                 .put("second", second?.folder?.path ?: "")
-                .put("cd", library.medium(new.cd)?.path ?: "").put("floppy", library.medium(new.floppy)?.path ?: "")
+                .put("cd", library.medium(new.cd)?.path ?: "").put("floppy", library.medium(new.floppy)?.path ?: "").put("stick", library.medium(new.stick)?.path ?: "")
                 .put("state", if (resume) new.state.path else "")
             fun firmware(name: String) = assets.open("firmware/$name").use { it.readBytes() }
             Native.start(options.toString(), firmware("bios.bin"), firmware(if (new.video == "cirrus") "vgabios-cirrus.bin" else "vgabios.bin"))
@@ -94,7 +94,7 @@ object Session {
         work(done) {
             val error = Native.insert(drive, library.medium(name)?.path ?: "")
             val now = if (error == null) name else ""
-            if (drive == "cd") image.cd = now else image.floppy = now
+            when (drive) { "cd" -> image.cd = now; "usb" -> image.stick = now; else -> image.floppy = now }
             image.save()
             error
         }

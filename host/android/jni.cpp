@@ -87,6 +87,8 @@ std::string start(const std::string& options, std::vector<uint8_t> bios, std::ve
     c.video = info.video;
     c.sound = info.sound;
     c.network = info.network;
+    c.usb = info.usb;
+    if (const std::string f = o.get("stick", ""); !f.empty() && c.usb != UsbController::None && !(c.stick = medium("usb", f, error))) return error;
     c.start_time = int64_t(o.get("time", double(c.start_time)));
     auto machine = std::make_unique<Machine>(std::move(c));
     if (o.get("interpret", 0.0) != 0) machine->cpu.use_jit(0);
@@ -125,17 +127,25 @@ NATIVE(void, mouse)(JNIEnv*, jobject, jint dx, jint dy, jint wheel, jint buttons
     RUNNING();
     runner_->post([=](Machine& m) { m.keyboard.mouse(dx, -dy, wheel, buttons); });
 }
+NATIVE(jboolean, pointerReady)(JNIEnv*, jobject) { RUNNING(false); return runner_->status().pointer; }
+NATIVE(void, point)(JNIEnv*, jobject, jint x, jint y, jint wheel, jint buttons) {
+    RUNNING();
+    runner_->post([=](Machine& m) { m.point(x, y, wheel, buttons); });
+}
 NATIVE(jstring, insert)(JNIEnv* env, jobject, jstring drive, jstring path) {
     RUNNING(text(env, "nothing is running"));
     const std::string d = string(env, drive), p = string(env, path);
     std::string error;
     std::unique_ptr<Disk> disk;
     // The old medium has to be closed first: it could be the same one.
-    if (d == "cd") runner_->set_cd(nullptr);
-    else runner_->set_floppy(0, nullptr);
+    auto set = [&](std::unique_ptr<Disk> medium) {
+        if (d == "cd") runner_->set_cd(std::move(medium));
+        else if (d == "usb") runner_->set_stick(std::move(medium));
+        else runner_->set_floppy(0, std::move(medium));
+    };
+    set(nullptr);
     if (!p.empty() && !(disk = medium(d, p, error))) return text(env, error);
-    if (disk && d == "cd") runner_->set_cd(std::move(disk));
-    else if (disk) runner_->set_floppy(0, std::move(disk));
+    if (disk) set(std::move(disk));
     return nullptr;
 }
 NATIVE(jstring, saveState)(JNIEnv* env, jobject, jstring path, jstring note) {
@@ -151,7 +161,7 @@ NATIVE(jstring, status)(JNIEnv* env, jobject) {
     RUNNING(nullptr);
     const Runner::Status s = runner_->status();
     auto flag = [](bool b) { return b ? "true" : "false"; };
-    return text(env, std::string("{\"paused\":") + flag(s.paused) + ",\"off\":" + flag(s.off) + ",\"mips\":" + std::to_string(s.mips) +
+    return text(env, std::string("{\"paused\":") + flag(s.paused) + ",\"off\":" + flag(s.off) + ",\"pointer\":" + flag(s.pointer) + ",\"mips\":" + std::to_string(s.mips) +
                          ",\"busy\":" + std::to_string(s.busy) + ",\"guest_ms\":" + std::to_string(s.guest_ms) + ",\"read\":" + std::to_string(s.sectors_read) +
                          ",\"written\":" + std::to_string(s.sectors_written) + ",\"resets\":" + std::to_string(s.resets) + ",\"sound_ms\":" + std::to_string(speaker_->queue().reserve_ms()) +
                          ",\"sound_gaps\":" + std::to_string(speaker_->queue().gaps()) + "}");

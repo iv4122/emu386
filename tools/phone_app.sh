@@ -83,6 +83,15 @@ line "copy c:who.txt d:from-c.txt"; sleep 0.5; back; open_ test-c; line "cls"; l
 line "halt"; sh "n=0; while [ \$n -lt 110 ]; do am broadcast -n $app/.TestReceiver --es do status | grep -qF '(not running)' && exit 0; sleep 0.1; n=\$((n + 1)); done; exit 1" && ok "the PC switches itself off" || bad "switching off"
 check "$(paused test-c)" false "and is off in the list"
 
+# --- USB stick: there from the start, written to, in a session, pulled out and back again
+stick=$(test_ medium --es drive usb --es file $files/check/test.img)
+for c in "usb uhci" "stick $stick"; do test_ set --es image test-a --es name ${c% *} --es value ${c#* } > /dev/null; done
+boot test-a; line "cls"; line "copy who.txt d:stick.txt"; line "type d:stick.txt"; wait_line 8 "THIS-IS-a" && ok "USB stick" || bad "USB stick"
+back; open_ test-a; line "cls"; line "fc /b kernel.sys d:kernel.sys"; wait_for 10 "no differences" || wait_for 1 "No differences" && ok "session with a USB stick" || bad "session with a USB stick"
+back; boot test-a; line "cls"; line "type d:stick.txt"; wait_line 8 "THIS-IS-a" && ok "the stick keeps what was written" || bad "the stick keeps what was written"
+test_ insert --es drive usb > /dev/null; test_ status | grep -q '"running":true\|"paused":false' && ok "pull out the stick" || bad "pull out the stick"
+back
+
 # --- other cards, and sound: every part of the sound card plays for a second, and the phone must always have got the next piece in time
 if MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -e nasm -f bin -o /dev/stdout "$(wslpath_ tests/sound/sound.asm)" > $out/sound.com 2> /dev/null; then
     for c in "video cirrus" "sound sb16"; do test_ set --es image test-b --es name ${c% *} --es value ${c#* } > /dev/null; done
@@ -108,6 +117,6 @@ boot $new && line "type who.txt" && wait_for 5 "THIS-IS-c" && ok "an exported im
 back
 
 for i in test-a test-b test-c $new; do test_ delete --es image $i > /dev/null; done
-sh "rm -rf $files/check $files/media/$name $files/media/$name.changes $files/media/$cd"
+sh "rm -rf $files/check $files/media/$name $files/media/$name.changes $files/media/$cd $files/media/$stick $files/media/$stick.changes"
 sh "logcat -d" | grep -E "FATAL EXCEPTION|E AndroidRuntime|F DEBUG" | grep -v uiautomator | head -5 > $out/crash.txt; check "$(cat $out/crash.txt)" "" "no crash"
 [ $failed = 0 ] && echo "The app: all passed" || { echo "$failed failed, pictures in $out"; exit 1; }

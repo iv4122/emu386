@@ -15,7 +15,8 @@ namespace emu {
 namespace {
 
 constexpr char kMagic[8] = {'E', 'M', 'U', 'S', 'T', 'A', 'T', 'E'};
-constexpr uint32_t kVersion = 2;  // 2: sections that older files do not have
+constexpr uint32_t kVersion = 3;  // 2 and 3: sections that older files do not have
+constexpr uint32_t kConfVersion = 3;  // 2: cards. 3: USB, and the stick is one of the media
 constexpr size_t kPage = 4096;
 
 struct SectionHead { char name[4]; uint32_t version; uint64_t size; };
@@ -84,10 +85,11 @@ template <class F> void Machine::sections(F&& each) {
         if (sb16) sb16->state(s);
     }, 2);
     each("NET ", 1, [this](StateIo& s) { if (network) network->state(s); }, 2);
+    each("USB ", 1, [this](StateIo& s) { if (usb) usb->state(s); }, 3);
 }
 
-std::array<Disk*, 5> Machine::media() {
-    return {config.hard_disk[0].get(), config.hard_disk[1].get(), ide.cd(), floppy.disk(0), floppy.disk(1)};
+std::array<Disk*, 6> Machine::media() {
+    return {config.hard_disk[0].get(), config.hard_disk[1].get(), ide.cd(), floppy.disk(0), floppy.disk(1), usb ? usb->stick_disk() : nullptr};
 }
 
 uint64_t Machine::fingerprint() {
@@ -104,7 +106,7 @@ bool Machine::save_state(const std::string& path, const std::string& note, std::
     StateIo conf;
     uint32_t mb = config.ram_mb;
     conf(mb);
-    conf(config.video, config.sound, config.network);
+    conf(config.video, config.sound, config.network, config.usb);
     for (Disk* d : media()) {
         uint64_t size = d ? d->size() : 0, id = d ? d->stamp() : 0;
         if (d && !id) { error = "a disk has changes that are not kept"; return false; }
@@ -117,7 +119,7 @@ bool Machine::save_state(const std::string& path, const std::string& note, std::
 
     const std::string temporary = path + ".new";
     File f(fopen(temporary.c_str(), "wbe"), fclose);
-    bool ok = f && put(f.get(), kMagic, sizeof kMagic) && put(f.get(), &kVersion, sizeof kVersion) && put(f.get(), "CONF", 2, conf.data) &&
+    bool ok = f && put(f.get(), kMagic, sizeof kMagic) && put(f.get(), &kVersion, sizeof kVersion) && put(f.get(), "CONF", kConfVersion, conf.data) &&
               put(f.get(), "NOTE", 1, note_text.data) && put(f.get(), "BIOS", 1, bios.data);
     sections([&](const char* name, uint32_t version, auto&& device, uint32_t = 1) {
         StateIo s;
@@ -147,7 +149,7 @@ bool Machine::save_state(const std::string& path, const std::string& note, std::
 bool Machine::state_note(const std::string& path, std::string& note, std::string& error) {
     File f(nullptr, fclose);
     std::unique_ptr<StateIo> s;
-    if (!open_state(path, f, error) || !get(f.get(), "CONF", 2, s, error) || !get(f.get(), "NOTE", 1, s, error)) return false;
+    if (!open_state(path, f, error) || !get(f.get(), "CONF", kConfVersion, s, error) || !get(f.get(), "NOTE", 1, s, error)) return false;
     text(*s, note);
     return true;
 }
@@ -158,20 +160,22 @@ bool Machine::load_state(const std::string& path, std::string& error) {
     uint32_t file_version = 0;
     if (!open_state(path, f, error, &file_version)) return false;
 
-    if (!get(f.get(), "CONF", 2, s, error)) return false;
+    if (!get(f.get(), "CONF", kConfVersion, s, error)) return false;
     uint32_t mb = 0;
     (*s)(mb);
     if (mb != config.ram_mb) { error = "the saved state needs " + std::to_string(mb) + " MB of memory"; return false; }
     VideoCard video = VideoCard::Vga;
     SoundCard sound = SoundCard::None;
     NetworkCard card = NetworkCard::None;
+    UsbController controller = UsbController::None;
     if (s->version >= 2) (*s)(video, sound, card);
-    if (video != config.video || sound != config.sound || card != config.network) { error = "the saved state needs the cards the PC had then"; return false; }
-    static const char* const kNames[] = {"the hard disk", "the second hard disk", "the CD", "the floppy disk", "the second floppy disk"};
+    if (s->version >= 3) (*s)(controller);
+    if (video != config.video || sound != config.sound || card != config.network || controller != config.usb) { error = "the saved state needs the cards the PC had then"; return false; }
+    static const char* const kNames[] = {"the hard disk", "the second hard disk", "the CD", "the floppy disk", "the second floppy disk", "the USB stick"};
     int n = 0;
     for (Disk* d : media()) {
         uint64_t size = 0, id = 0;
-        (*s)(size, id);
+        if (n < 5 || s->version >= 3) (*s)(size, id);
         if (size != (d ? d->size() : 0) || id != (d ? d->id() : 0)) { error = std::string(kNames[n]) + " is not the same as when the state was saved"; return false; }
         n++;
     }

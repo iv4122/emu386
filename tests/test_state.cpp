@@ -1,5 +1,6 @@
 // Save states: a session that is saved, closed and continued in a new machine must end exactly like one that was never
-// interrupted. test_state IMAGE_FOLDER FIRMWARE_FOLDER [POINTS [new]]     new: with the Cirrus, sound and network cards
+// interrupted. test_state IMAGE_FOLDER FIRMWARE_FOLDER [POINTS [new]]     new: with the Cirrus, sound and network
+// cards, the USB tablet and a USB stick
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,7 +27,7 @@ bool new_cards = false;
 struct Event { uint32_t ms; const char* text; };
 constexpr Event kEvents[] = {
     {2500, "\n"}, {9000, "copy autoexec.bat x.txt\n"}, {9600, "copy /b fdauto.bat+fdconfig.sys+kernel.sys a:\\y.bin\n"}, {11500, "dir a:\n"},
-    {12000, "copy a:\\y.bin z.bin\n"}, {13500, "mode co40\n"}, {14000, "echo done > done.txt\n"}, {14500, "del x.txt\n"},
+    {12000, "copy a:\\y.bin z.bin\n"}, {12700, "copy z.bin d:\\\n"}, {13500, "mode co40\n"}, {14000, "echo done > done.txt\n"}, {14500, "del x.txt\n"},
 };
 constexpr uint32_t kEnd = 16000, kStep = 10;
 
@@ -38,7 +39,7 @@ std::unique_ptr<Disk> open_disk(const std::string& base, const std::string& chan
 std::unique_ptr<Machine> machine(const std::string& changes, uint32_t ram = 0, bool cards = new_cards) {
     MachineConfig c;
     ImageInfo info;
-    if (cards) { c.video = VideoCard::Cirrus; c.sound = SoundCard::Sb16; c.network = NetworkCard::Rtl8029; }
+    if (cards) { c.video = VideoCard::Cirrus; c.sound = SoundCard::Sb16; c.network = NetworkCard::Rtl8029; c.usb = UsbController::Uhci; }
     if (!load_image(image, info, error) || !read_file(firmware + "/bios.bin", c.bios) || !read_file(firmware + "/" + vga_bios_file(c.video), c.vga_bios)) {
         std::printf("FAIL: %s\n", error.c_str());
         exit(1);
@@ -47,6 +48,7 @@ std::unique_ptr<Machine> machine(const std::string& changes, uint32_t ram = 0, b
     c.mips = 25;
     c.hard_disk[0] = open_disk(info.disk_path(), changes + ".hd");
     c.floppy[0] = open_disk(folder + "/floppy.img", changes + ".fd");
+    if (cards) c.stick = open_disk(folder + "/stick.img", changes + ".us");
     return std::make_unique<Machine>(std::move(c));
 }
 
@@ -60,7 +62,7 @@ uint16_t scan_code(char c) {
 void step(Machine& m, uint32_t ms) {
     for (const Event& e : kEvents) {
         const uint32_t at = ms - e.ms, n = at / (2 * kStep);
-        if (ms < e.ms || n >= std::strlen(e.text)) continue;
+        if (ms < e.ms || n >= std::strlen(e.text) || (!new_cards && std::strstr(e.text, "d:"))) continue;  // d: is the stick
         char c = e.text[n];
         const bool shift = std::strchr("+:>", c) && c, down = at / kStep % 2 == 0;
         c = c == '+' ? '=' : c == ':' ? ';' : c == '>' ? '.' : c;
@@ -71,14 +73,18 @@ void step(Machine& m, uint32_t ms) {
     if (ms % 700 < 100) m.keyboard.mouse(int(ms % 7) - 3, 2, 0, ms % 700 < 50);
     m.run_for(kStep * kMillisecond);
 }
+void copy(const std::string& from, const std::string& to) {
+    std::vector<uint8_t> b;
+    CHECK(read_file(from, b) && write_file(to, b.data(), b.size()));
+}
+// The changes of all disks at the moment of a saved state
+void copy_disks(const std::string& from, const std::string& to) {
+    for (const char* e : {".hd", ".fd", ".us"}) if (new_cards || e[1] != 'u') copy(from + e, to + e);
+}
 bool on_screen(Machine& m, const char* text) {
     for (const std::string& l : m.vga.cells().lines())
         if (l.find(text) != std::string::npos) return true;
     return false;
-}
-void copy(const std::string& from, const std::string& to) {
-    std::vector<uint8_t> b;
-    CHECK(read_file(from, b) && write_file(to, b.data(), b.size()));
 }
 uint64_t contents(Machine& m) {
     uint64_t h = 1;
@@ -98,8 +104,7 @@ struct End { uint64_t state, disks; };
 
 // The error cases, with the state in `path` and copies of its disks
 void refused(const std::string& path) {
-    copy(path + ".hd", path + "-w.hd");
-    copy(path + ".fd", path + "-w.fd");
+    copy_disks(path, path + "-w");
     { auto m = machine(path + "-w", 32); CHECK(!m->load_state(path, error) && error.find("64 MB") != std::string::npos); }
     { auto m = machine(path + "-w", 0, !new_cards); CHECK(!m->load_state(path, error) && error.find("cards") != std::string::npos); }
     {   // the guest wrote something after the state was saved
@@ -113,13 +118,11 @@ void refused(const std::string& path) {
     CHECK(read_file(path, b));
     for (size_t size : {size_t(0), size_t(7), size_t(500), b.size() / 2, b.size() - 1}) {  // cut off
         CHECK(write_file(path + "-cut", b.data(), size));
-        copy(path + ".hd", path + "-w.hd");
-        copy(path + ".fd", path + "-w.fd");
+        copy_disks(path, path + "-w");
         CHECK(!machine(path + "-w")->load_state(path + "-cut", error));
     }
     b[0x200000 % b.size()] ^= 0;  // unchanged: must work
-    copy(path + ".hd", path + "-w.hd");
-    copy(path + ".fd", path + "-w.fd");
+    copy_disks(path, path + "-w");
     CHECK(write_file(path + "-cut", b.data(), b.size()) && machine(path + "-w")->load_state(path + "-cut", error));
 }
 
@@ -129,6 +132,18 @@ int run(int points) {
     if (system(("mkdir " + folder + "/image && cp --sparse=always " + image + "/disk.img " + image + "/machine.json " + folder + "/image").c_str()) != 0) return 1;
     image = folder + "/image";
     if (system(("mformat -i " + folder + "/floppy.img -f 1440 ::").c_str()) != 0) return 1;
+    // The stick: one partition of 8 MB from sector 63 on
+    CHECK(create_empty_image(folder + "/stick.img", 16384 * 512, error));
+    if (system(("mformat -i " + folder + "/stick.img@@32256 -T 16321 -h 16 -s 63 -H 63 ::").c_str()) != 0) return 1;
+    if (auto stick = open_disk(folder + "/stick.img", folder + "/stick.new"); stick) {
+        uint8_t sector[512] = {};
+        const uint8_t entry[16] = {0, 1, 1, 0, 4, 15, 63, 16, 63, 0, 0, 0, 0xC1, 0x3F, 0, 0};
+        std::memcpy(sector + 446, entry, 16);
+        sector[510] = 0x55;
+        sector[511] = 0xAA;
+        CHECK(stick->write(0, sector, 512) && stick->save_as(folder + "/stick2.img", error));
+    }
+    CHECK(std::rename((folder + "/stick2.img").c_str(), (folder + "/stick.img").c_str()) == 0);
 
     // Without interruption. On the way, states are saved and the disks of that moment copied.
     auto m = machine(folder + "/main");
@@ -138,12 +153,13 @@ int run(int points) {
         if (ms % every == every / 2 / kStep * kStep) {
             const std::string path = folder + "/" + std::to_string(ms);
             CHECK(m->save_state(path, "note " + std::to_string(ms), error));
-            for (const char* e : {".hd", ".fd"}) copy(folder + "/main" + e, path + e);
+            copy_disks(folder + "/main", path);
             saved.push_back(ms);
         }
         step(*m, ms);
     }
     CHECK(on_screen(*m, "del x.txt"));
+    if (new_cards) CHECK(m->usb->stick()->sectors_written() > 50);
     CHECK(saved.size() >= size_t(points));
     const End want{m->fingerprint(), contents(*m)};
     m.reset();

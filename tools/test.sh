@@ -5,8 +5,8 @@
 # Build files go to the Linux home folder because /mnt/c is slow.
 src=$(cd "$(dirname "$0")/.." && pwd)
 out=${EMU386_BUILD:-$HOME/build/emu386}
-part=20; programs=100; jit=1000; dos=quick; points=8; x87=2000; linux=none
-[ "$1" = full ] && { part=1; jit=5000; dos=all; points=60; x87=20000; linux=quick; }
+part=20; programs=100; jit=1000; dos=quick; points=8; x87=2000; linux=none; usb=1000
+[ "$1" = full ] && { part=1; jit=5000; dos=all; points=60; x87=20000; linux=quick; usb=5000; }
 [ -d "${SST386_DIR:=$HOME/ext/sst386}" ] || { echo "Run tools/get_sst386.sh first."; exit 1; }
 [ -d "$HOME/ext/test386" ] || { echo "Run tools/get_test386.sh first."; exit 1; }
 [ -d "$HOME/ext/linux" ] || { echo "Run tools/get_linux.sh first."; exit 1; }
@@ -17,8 +17,8 @@ one() {
     { cmake -S "$src" -B "$out/$name" -G Ninja -DSST386_DIR="$SST386_DIR" "$@" && cmake --build "$out/$name" && ctest --test-dir "$out/$name" -j 4 -V; } > "$out/$name.log" 2>&1
 }
 one x64 -DCMAKE_CXX_COMPILER=clang++ & a=$!
-one arm64 -DCMAKE_TOOLCHAIN_FILE="$src/tools/aarch64-linux.cmake" -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs -DJIT_PROGRAMS=$jit -DDOS_TEST=$dos -DSTATE_POINTS=$points -DX87_TESTS=$x87 -DLINUX_TEST=$linux & b=$!
-one checked -DCMAKE_CXX_COMPILER=clang++ -DEMU_CHECKED=ON -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs -DJIT_PROGRAMS=$jit -DDOS_TEST=$dos -DSTATE_POINTS=$points -DX87_TESTS=$x87 -DLINUX_TEST=$linux & c=$!
+one arm64 -DCMAKE_TOOLCHAIN_FILE="$src/tools/aarch64-linux.cmake" -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs -DJIT_PROGRAMS=$jit -DDOS_TEST=$dos -DSTATE_POINTS=$points -DX87_TESTS=$x87 -DLINUX_TEST=$linux -DUSB_PACKETS=$usb & b=$!
+one checked -DCMAKE_CXX_COMPILER=clang++ -DEMU_CHECKED=ON -DSST386_EVERY=$part -DRANDOM_PROGRAMS=$programs -DJIT_PROGRAMS=$jit -DDOS_TEST=$dos -DSTATE_POINTS=$points -DX87_TESTS=$x87 -DLINUX_TEST=$linux -DUSB_PACKETS=$usb & c=$!
 rc=0
 wait $a || rc=1
 wait $b || rc=1

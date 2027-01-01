@@ -5,7 +5,8 @@ See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHON
 
 **Now:** an Android app with a list of PCs. It runs FreeDOS with touch keyboard and mouse, and continues where you left off.
 The processor is a complete Pentium with coprocessor. **Windows 98 installs from its CD and runs on the phone**, about 6 seconds from the
-start to the desktop: a compiler turns the PC's code into ARM64 code. It runs in 800x600 with 16-bit color, with sound and network. Next is USB (M9).
+start to the desktop: a compiler turns the PC's code into ARM64 code. It runs in 800x600 with 16-bit color, with sound, network and
+a USB pointer: you touch what is on its screen. Next is a newer processor for Windows 2000 and XP (M11).
 
 | | | | |
 |---|---|---|---|
@@ -15,6 +16,10 @@ Windows 98 on the phone, held sideways, with CPU-Z:
 
 ![Windows 98 with CPU-Z](docs/screenshots/phone-m6-sideways.png)
 
+And Paint, drawn with the finger:
+
+![Paint in Windows 98](docs/screenshots/phone-m9-paint.png)
+
 ## Windows 98 in the app
 
 You need your own Windows 98 CD as an ISO file, and its product key. Either way works:
@@ -23,19 +28,26 @@ You need your own Windows 98 CD as an ISO file, and its product key. Either way 
   Start the new PC. In the menu of the CD choose *2. Boot from CD-ROM*, then *1. Start Windows 98 Setup from CD-ROM*. The first time, the setup
   prepares the disk and starts the PC again: choose the same two entries once more. After that it goes on from the disk by itself.
   When Windows is ready, take the CD out or set *Start from* to the hard disk. Otherwise the menu of the CD waits 10 seconds at every start.
-- **Bring an image from the PC:** make it with the script below, pack it with `python tools/pack_image.py images/win98-test win98.zip`,
+- **Bring an image from the PC:** make it with the script below, pack it with `python tools/pack_image.py images/win98-ready win98.zip`,
   copy the file to the phone, then tap **+** and **Import a disk**.
 
-The picture is a touchpad: one finger moves the mouse, a tap clicks, a tap with two fingers is the right button, tap and move drags.
+**Touch:** tap what you want to click, tap twice for a double click, hold (or tap with two fingers) for the right button, move the finger to drag,
+move two fingers up or down to scroll. Until Windows has started, and in DOS, the picture is a touchpad instead: one finger moves the mouse, a tap clicks,
+tap and move drags. If you prefer the touchpad in Windows too, choose it in the menu.
 For the Start menu use Ctrl+Esc or the Win key of the keyboard in the app. Going back pauses the PC; shut Windows down before you export it.
 
-## Cards: graphics, sound, network
+## Cards: graphics, sound, network, USB
 
-Each PC has its own cards, in its *Settings*. New PCs get a Cirrus Logic GD5446 (up to 1024x768 in color) and a Sound Blaster 16.
+Each PC has its own cards, in its *Settings*. New PCs get a Cirrus Logic GD5446 (up to 1024x768 in color), a Sound Blaster 16 and USB.
 
 - **Network** is off until you switch it on, because these old systems get no security updates. It uses the phone's connection. Windows finds the
   card at the next start, and may ask for its CD once. Nothing from outside can connect to the PC.
 - **DOS:** games find the Sound Blaster at port 220h, IRQ 5, DMA 1 and 5.
+- **USB** brings the pointer that follows your finger, and a socket for a **USB stick**: a disk image (.img) that you choose in the *Settings* or
+  put in while the PC runs. DOS and Linux can read and write it. **Windows 98 finds the stick, but has no driver for it on its CD.**
+  For Windows 98, take a second hard disk or a CD instead.
+- **A Windows 98 from before version 0.9** works as before, with the touchpad. To get the USB pointer, shut Windows down, switch on *USB* in its
+  *Settings*, put the Windows 98 CD in the drive and start. Windows asks for the drivers, one after the other. Make a copy of the PC first (*Duplicate*).
 - **A Windows 98 from before version 0.8** keeps its old VGA card and has no sound. To change it, shut Windows down, choose the new cards in
   *Settings* and put the Windows 98 CD in the drive. Windows installs the drivers. Then open Device Manager, remove the old VGA card under
   *Display adapters*, and start again. Make a copy of the PC first (*Duplicate*).
@@ -73,13 +85,14 @@ tools/phone_checkit.sh FOLDER                                                 # 
 **Windows 98** (needs your own CD image `files/Windows 98 Second Edition.iso` and your product key in `files/win98se.txt`):
 ```
 wsl -d Ubuntu-24.04 -- sh /mnt/c/work/_386emu/tools/get_cpuz.sh                 # once, CPU-Z from its maker
-wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_windows98_image.sh   # installs it: images/win98-test, about 20 minutes
-wsl -d Ubuntu-24.04 -u root -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win98/boots.sh ~/build/emu386/x64/emu386 images/win98-test'   # 10 starts
-wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win98/programs.sh ~/build/emu386/x64/emu386 images/win98-test build/win98'  # CPU-Z, ScanDisk
+wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_windows98_image.sh   # installs it: images/win98-clean and win98-ready, 15 minutes
+wsl -d Ubuntu-24.04 -u root -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win98/boots.sh ~/build/emu386/x64/emu386 images/win98-ready'   # 10 starts
+wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win98/programs.sh ~/build/emu386/x64/emu386 images/win98-ready build/win98'  # CPU-Z, ScanDisk
 ```
-The image contains your product key. Keep it to yourself. The same on the phone (Git Bash, and Python with Pillow):
+*clean* is Windows as its setup leaves it, *ready* has 800x600 in 16-bit color and a few settings; take this one. Both have CPU-Z on the desktop.
+The images contain your product key. Keep them to yourself. The same on the phone (Git Bash, and Python with Pillow):
 ```
-wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_windows98_image.sh --phone images/win98-phone   # installs it with the command-line program
+wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_windows98_image.sh --phone images/phone   # installs it with the command-line program
 python tests/win98/install_in_app.py PICTURES CPUZ.iso SETTINGS.iso   # installs it in the app. The script says where the three come from
 tools/phone_windows98.sh windows-98-se                   # the app: 10 starts, app killed, power cut, CPU-Z. About 5 minutes
 ```

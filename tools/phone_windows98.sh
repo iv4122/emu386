@@ -1,14 +1,14 @@
 #!/bin/bash
-# The M6 check: Windows 98 in the app on the phone. Run in Git Bash, phone unlocked, app installed (debug build). About 5 minutes.
+# The check of Windows 98 in the app on the phone. Run in Git Bash, phone unlocked, app installed (debug build). About 5 minutes.
 #   tools/phone_windows98.sh IMAGE [TIMES]      IMAGE: folder name in the app, for example windows-98-se. TIMES: starts in a row, 10
-# It works with a copy of the image and deletes it at the end. Pictures go to build/phone-w98; look at 05-cpu-z.png.
+# It turns the screen of the phone once, and puts the setting for that back. It works with a copy of the image and deletes it at the end. Pictures go to build/phone-w98; look at 05-cpu-z.png.
 # The copy goes back to the original disk of the image first, so it doesn't matter what has been done in the image since.
-# It must come from images/win98-test, because the disk check at the end needs the original.
+# It must come from images/win98-ready (or DISK=...), because the disk check at the end needs the original.
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
 adb="${ADB:-$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe}"
 app=org.emu386.app; files=/sdcard/Android/data/$app/files; out=build/phone-w98; rm -rf $out; mkdir -p $out
-original=${DISK:-images/win98-test/disk.img}
+original=${DISK:-images/win98-ready/disk.img}
 # Someone may be using the app right now. Installing or stopping it would be a power cut for the PC that is running there
 in_use() { "$adb" shell "am broadcast -n $app/.TestReceiver --es do status" 2> /dev/null | grep -q 'paused.:false'; }
 in_use && { echo "A PC is running in the app on the phone. Go back to the list there first, which keeps its session."; exit 1; }
@@ -60,9 +60,44 @@ shot 03-back; same 02-half 03-back && ok "the app was ended, the session goes on
 sh "input text pad; input keyevent 66"; sleep 4; shot 04-notepad; same 03-back 04-notepad && bad "typing after the kill" || ok "the word is finished, Notepad opens"
 sh "input keycombination 57 134"; sleep 1.5
 
+# --- the pointer is where the finger is: taps the glass and looks for the arrow in the picture of the PC
+width=$(python -c "from PIL import Image; print(Image.open('$out/01-before.png').width)"); height=$((width * 3 / 4))
+# finger X Y: this pixel of the PC's screen as a place on the glass. The picture is in the middle of the view
+finger() { python -c "
+l, t, r, b, x, y = map(int, '$left $top $right $bottom $1 $2'.split()); w = min(r - l, (b - t) * 4 / 3); h = w * 3 / 4
+print(round((l + r - w) / 2 + (x + .5) * w / $width), round((t + b - h) / 2 + (y + .5) * h / $height))"; }
+arrow_check() {  # arrow_check HOW
+    sleep 1.5; read -r left top right bottom < <(sh "uiautomator dump $files/check/ui.xml > /dev/null; cat $files/check/ui.xml" | grep -o 'class="android.view.SurfaceView"[^>]*' | sed 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/' | head -1)
+    sh "input tap $(finger $((width - 10)) $((height - 10)))"; sleep 1; shot arrow-away
+    local wrong=0
+    for place in "300 60" "333 431" "401 300" "478 97" "512 420" "566 222" "603 438" "615 45" "540 333" "$((width - 56)) $((height - 120))"; do
+        sh "input tap $(finger $place)"; sleep 0.5; shot arrow
+        python - $out/arrow-away.png $out/arrow.png $place <<'PY' || wrong=$((wrong + 1))
+import sys
+from PIL import Image, ImageChops
+a, b = (Image.open(f).convert('RGB') for f in sys.argv[1:3])
+a, b = (i.crop((250, 0, i.width, i.height - 35)) for i in (a, b))  # without the icons and the taskbar
+x, y = map(int, sys.argv[3:])
+box = ImageChops.difference(a, b).getbbox()
+found = box and (box[0] + 250, box[1])
+if not found or abs(found[0] - x) > 1 or abs(found[1] - y) > 1: sys.exit(f'finger at {x}, {y}, arrow at {found}')
+PY
+    done
+    [ $wrong = 0 ] && ok "the arrow is where the finger is, at all 10 places, $1" || bad "the arrow was wrong at $wrong of 10 places, $1"
+}
+if test_ status | grep -q '"pointer":true'; then
+    turning=$(sh "settings get system accelerometer_rotation; settings get system user_rotation" | tr -d '\r' | tr '\n' ' ')
+    sh "settings put system accelerometer_rotation 0; settings put system user_rotation 1"; arrow_check "phone on its side"; "$adb" exec-out screencap -p > $out/side.png
+    sh "settings put system user_rotation 0"; arrow_check "phone upright"
+    sh "settings put system user_rotation ${turning#* }; settings put system accelerometer_rotation ${turning%% *}"; echo "turning the screen: as before ($turning)"
+    test_ fingers --ei x 400 --ei y 300 --ei dy -12 --ei steps 12 > /dev/null   # two fingers turn the wheel. A click must still work after that
+    sh "input tap $(finger 112 243); input tap $(finger 115 240)"; sleep 10   # CPU-Z, with two taps that don't hit the same place
+else
+    press r; sh "sleep 1.5; input text 'c:\\\\windows\\\\desktop\\\\cpu-z.lnk'; input keyevent 66"; sleep 10
+fi
 # --- CPU-Z from its shortcut on the desktop
-press r; sh "sleep 1.5; input text 'c:\\\\windows\\\\desktop\\\\cpu-z.lnk'; input keyevent 66"; sleep 10; shot 05-cpu-z
-same 01-before 05-cpu-z && bad "CPU-Z" || ok "CPU-Z has started, now look at $out/05-cpu-z.png"
+shot 05-cpu-z
+python tests/win98/desktop.py $out/05-cpu-z.png cpu-z && ok "CPU-Z has started, now look at $out/05-cpu-z.png" || bad "CPU-Z"
 
 # --- like a power cut: the app ends while Windows runs. Windows checks its disk and starts
 sh "am force-stop $app"; sleep 0.5; open_ "--ez fresh true"; sleep 2

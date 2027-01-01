@@ -46,6 +46,7 @@ public:
 
     void set_cd(std::unique_ptr<Disk> disc);                  // null: empty drive
     void set_floppy(int drive, std::unique_ptr<Disk> disk);
+    void set_stick(std::unique_ptr<Disk> disk);               // only with a USB controller
 
     // Fetches the newest picture if it is newer than `number`, and updates `number`. Start with 0.
     bool picture(VgaPicture& picture, uint64_t& guest_time, uint64_t& number);
@@ -53,6 +54,7 @@ public:
 
     struct Status {
         bool paused = false, off = false;   // off: the guest has switched itself off
+        bool pointer = false;               // the guest uses the USB tablet, see Uhci::pointer_ready
         uint32_t mips = 0;                  // current guest speed
         int busy = 0;                       // percent of the time the guest is not idle
         uint64_t guest_ms = 0, sectors_read = 0, sectors_written = 0, resets = 0;

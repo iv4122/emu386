@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB) is next. Version 14, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) too. Next is M10 (optional) or M11. Version 15, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -76,8 +76,8 @@ These are cheap to design in now and expensive to add later.
 |---|---|---|
 | `freedos` | M2, new in M8 | FreeDOS 1.4, with the Sound Blaster set up for games. Free software, so it can ship inside the app |
 | `freedos-checkit` | M3 (done) | The `freedos` image plus the CheckIt diagnostic program, started with `checkit`. For your own use |
-| `win98-test` | M5, new in M8 (done) | Windows 98 SE with 800x600 in 16-bit color, sound and network drivers, for development. Replaced in M9 |
-| `win98-clean`, `win98-ready` | M9 | Windows 98 SE on the finished `win98` profile |
+| `win98-test` | M5, new in M8 (done) | Windows 98 SE for development. Replaced by the next two in M9 |
+| `win98-clean`, `win98-ready` | M9 (done) | Windows 98 SE on the finished `win98` profile, made by `tools/make_windows98_image.sh` |
 | `win2000-clean`, `win2000-ready` | M12 | Windows 2000 Advanced Server SP4 (the CD provided) |
 | `winxp-clean`, `winxp-ready` | M13 | Windows XP Professional SP3 |
 | `winxp64-clean`, `winxp64-ready` | M16 *(optional)* | Windows XP Professional x64 SP2 |
@@ -401,6 +401,21 @@ Passed on 2027-01-01. Windows 98 runs in 800x600 with 16-bit color, has sound, a
 - **Sound needs a clock that is never late.** The speed of the guest is now corrected every millisecond. Ten times a second was not enough: the sound of the Windows start had gaps.
 - **Later:** MIDI port and recording are silent. The network has IPv4 only and accepts no connections from outside.
 
+### M9 results
+Passed on 2027-01-01. The pointer of Windows 98 goes to where the finger touches, and the final Windows 98 images exist.
+
+| Check | Result |
+|---|---|
+| `win98-clean`, `win98-ready` | **The same disks on the PC and on the phone**, to the last bit. 10 starts in a row each on both, disk clean, CPU-Z works |
+| Touch in Windows 98 | **Exact**, phone upright and on its side: click, double click, right button, drag, scroll with two fingers |
+| Linux | Tablet, keyboard and stick found and used |
+| Windows 98 | Tablet and keyboard found and used. The stick is found, but there is no driver for it on the CD |
+| USB stick | Works in DOS and Linux, a PC can start from it. In the app it can be changed while the PC runs |
+| Cost | Not measurable while Windows is idle |
+
+- **Stage B is done except for its optional part:** "at least one real USB device plugged into the phone works in the guest" is M10.
+- **Idea for USB sticks in Windows 98:** its CD has all parts of the driver but one. A small driver of our own could fill the gap. Not planned so far.
+
 ## 7. Speed targets
 
 | Stage | Guest speed on the phone *(estimate)* | What to expect |
@@ -477,8 +492,12 @@ CPU-Z is free, and I download it from its maker, cpuid.com, in M5 (Windows 98), 
 | **Windows 98:** VxD calls are `INT 20h` instructions that Windows overwrites with direct calls at run time | Self-modifying code is handled correctly and cheaply from the first JIT version |
 | **Windows 98:** much of USER and GDI is 16-bit protected-mode code | Segment loads, limits and 16-bit stacks are a fast path |
 | **Windows 98:** it misses some TLB flushes, which breaks it on some modern CPUs | Modest TLB, flushed fully on CR3 writes in the `win98` profile |
-| **Windows 98:** USB tablet support is uncertain. There are reports of 98 not finding the mouse in newer QEMU versions | Test early in M9. Fallback: steer the PS/2 mouse using the hardware cursor position |
-| **Windows 98:** has no built-in driver for USB sticks | Files go in through a CD image, or a driver you supply |
+| **Windows 98:** its USB driver refuses the PIIX3 controller if the chip says revision 0 | The controller says revision 1 (M9) |
+| **Windows 98:** the BIOS clears the bit that lets USB interrupts through, and Windows does not set it again | The interrupt does not depend on that bit (M9) |
+| **Windows 98:** if a tablet moves and presses in one message, Windows presses at the old place | First the movement, then the button, in two messages (M9) |
+| **Windows 98:** it ignores the wheel of a USB tablet | The wheel goes through the PS/2 mouse beside it (M9) |
+| **Windows 98:** has no built-in driver for USB sticks. It finds the stick and asks for one | Files go in through a CD image or a second hard disk, or a driver you supply |
+| **Linux without ACPI:** it compares its clock with the old timer chip, and if that was late once, a storm of timer interrupts stops everything | Start it with `tsc=reliable`. Should go away with ACPI in M11 |
 | **Windows 98:** it believes a BIOS that announces Plug and Play, and then does not look for the PCI bus itself | The BIOS does not announce it (M5) |
 | **Windows 98:** 32-bit programs have a data segment that grows down, so that accesses near address 0 are caught | Both kinds of segments are on the fast path (M6). The JIT needs it too |
 | **Windows 98:** the first start of every day takes longer, because it saves its registry | Time measurements say which kind of start it was; `--now` for scripts (M6) |
