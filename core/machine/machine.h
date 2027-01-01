@@ -64,6 +64,8 @@ public:
     void mmio_write(uint32_t phys, uint32_t value, int size) override;
     uint32_t io_read(uint16_t port, int size) override;
     void io_write(uint16_t port, uint32_t value, int size) override;
+    uint32_t io_read_block(uint16_t port, uint8_t* to, uint32_t count, int size) override { return ports_[port] ? ports_[port]->io_read_block(port, to, count, size) : 0; }
+    uint32_t io_write_block(uint16_t port, const uint8_t* from, uint32_t count, int size) override { return ports_[port] ? ports_[port]->io_write_block(port, from, count, size) : 0; }
     void map_io(IoDevice* device, uint16_t first, int count);
 
     MachineConfig config;

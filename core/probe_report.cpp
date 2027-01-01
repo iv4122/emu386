@@ -116,9 +116,14 @@ std::string bench_json(double seconds) {
         ok = ok && r.ok;
         o << "\"" << m.key << "\":" << r.mips() << ",";
     }
-    const auto real = bench::run_core_for(seconds);
-    ok = ok && real.ok;
-    o << "\"cpu_core\":" << real.mips() << ",";
+    for (const bool flat32 : {false, true}) {
+        for (const bool jit : {false, true}) {
+            const auto real = bench::run_core_for(seconds, {flat32, jit});
+            if (jit && !real.instructions) continue;  // only on ARM64
+            ok = ok && real.ok;
+            o << "\"cpu_core_" << (flat32 ? "32" : "16") << (jit ? "_compiled" : "") << "\":" << real.mips() << ",";
+        }
+    }
     o << "\"core\":" << sched_getcpu() << ",\"ok\":" << (ok ? "true" : "false") << "}";
     return o.str();
 }

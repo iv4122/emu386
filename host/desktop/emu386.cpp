@@ -40,6 +40,8 @@ Options:
   --firmware DIR    folder with bios.bin and vgabios.bin
   --bios-log        show the messages of the BIOS
   --now             with --commands: the PC's clock starts with the present time, not always with the same one
+  --jit N           compile blocks of instructions that have run N times into machine code of this processor (ARM64 only);
+                    0: never, only interpret
   --commands        read commands from the standard input instead of showing the screen. "help" lists them
 )";
 
@@ -241,6 +243,9 @@ bool run_command(Session& s, const std::string& line) {
                     c.seg[CS].sel, c.eip, c.seg[SS].sel, c.r[ESP], c.get_eflags(), c.cr0, c.halted ? " halted" : "");
         const double millions = double(s.m().clock.instructions()) / 1e6;
         std::printf("%.0f million instructions in %.2f s of real time = %.0f million/s\n", millions, s.host_seconds, millions / std::max(s.host_seconds, 1e-9));
+        if (const Jit* j = c.jit.get())
+            std::printf("compiled: %llu blocks with %llu instructions, %llu of them left to the interpreter, %.1f MB in use, all forgotten %llu times\n", (unsigned long long)j->blocks,
+                        (unsigned long long)j->instructions, (unsigned long long)j->left_to_handlers, double(j->used()) / 1e6, (unsigned long long)j->flushes);
     } else if (verb == "memory") {
         char* end;
         uint32_t at = uint32_t(std::strtoul(rest.c_str(), &end, 16));
@@ -376,7 +381,7 @@ int main(int argc, char** argv) {
         else if (a == "--commands") commands = true;
         else if (a == "--now") present = true;
         else if (a.rfind("--", 0) == 0) {
-            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--changes", "--firmware", "--state"};
+            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state"};
             bool known = false;
             for (const char* k : kKnown) known |= a == k;
             if (!known || n + 1 == args.size()) return fail("bad option " + a + ", see --help");
@@ -409,6 +414,7 @@ int main(int argc, char** argv) {
     if (config.ram_mb < 2 || config.ram_mb > 1024) return fail("--ram must be 2 to 1024");
     if (!options["mips"].empty()) config.mips = uint32_t(std::atoi(options["mips"].c_str()));
     if (config.mips < 1 || config.mips > 2000) return fail("--mips must be 1 to 2000");
+    if (!options["jit"].empty()) setenv("EMU386_JIT", options["jit"].c_str(), 1);
     if (!options["firmware"].empty()) firmware = options["firmware"];
     if (!read_file(firmware + "/bios.bin", config.bios) || !read_file(firmware + "/vgabios.bin", config.vga_bios)) return fail("no bios.bin and vgabios.bin in " + firmware);
     if (bios_log) config.bios_log = [](char c) { std::fputc(c, stderr); };

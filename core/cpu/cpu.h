@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../bus.h"
+#include "../jit/jit.h"
 #include "fpu.h"
 
 #if !defined(__clang__)
@@ -64,7 +65,11 @@ struct Segment {
     uint16_t sel = 0;
     uint16_t access = PRESENT | NORMAL | WRITABLE | ACCESSED;
     Window readable{0, 0xFFFF}, writable{0, 0xFFFF};
-    void update();  // sets these two, after a change of limit or access
+    // For data that begins at address 0 and goes up to the end of the 4 GB. ALL: nothing to check. ABOVE: only the first offset,
+    // which is how 32-bit Windows programs look.
+    enum Flat : uint8_t { LIMITED, ABOVE, ALL };
+    Flat flat = LIMITED;
+    void update();  // sets these three, after a change of limit or access
 };
 struct TableReg { uint32_t base = 0; uint32_t limit = 0; };
 struct Descriptor {
@@ -113,6 +118,7 @@ public:
     Lazy& operator=(const Lazy&) = delete;
     T& operator[](size_t n) const { return p_[n]; }
 private:
+    friend class Compiler;  // jit.cpp
     T* p_;
 };
 
@@ -134,24 +140,54 @@ struct Insn {
 static_assert(sizeof(Insn) == 32 || sizeof(void*) != 8);
 
 struct Block {
-    uint32_t phys;
+    uint32_t phys, tag;
     uint16_t count, bytes;
+    uint32_t runs;         // until it is compiled, then its place in the jump table of the compiler
     Block* next_in_page;   // list of the blocks of a page, so that a write can find them
     Block** link_to_this;  // where the list points to this block
+    Handler first;         // the handler of the first instruction; insns[0].fn may count or lead to compiled code instead
+    const void* code;      // where compiled code of other blocks may jump to
+    Link* links;           // jumps in compiled code that lead here
     void unlink() { *link_to_this = next_in_page; if (next_in_page) next_in_page->link_to_this = link_to_this; }
     Insn insns[1];
 };
 
 struct Tlb {
-    uint32_t tag;      // linear page
+    uint32_t tag;      // number of the linear page: address >> 12
     uintptr_t addend;  // host address = linear address + addend
-    static constexpr uint32_t kEmpty = 0x800;  // no page has this number
+    static constexpr uint32_t kEmpty = ~0u;  // no page has this number
     // The entry is chosen by the first byte, and the page of the last byte is compared: an access that goes on in the next
     // page never fits. All others do, also unaligned ones, which Windows programs use all the time.
-    bool has(uint32_t la, uint32_t size) const { return tag == ((la + size - 1) & 0xFFFFF000u); }
+    bool has(uint32_t la, uint32_t size) const { return tag == (la + size - 1) >> 12; }
 };
 
-struct TlbSet { static constexpr uint32_t kSize = 256; Tlb read[kSize], write[kSize]; };
+// A page with decoded code has a map with one bit per byte: may this byte belong to a block?
+struct CodeMap { uint64_t bits[64]; uint64_t end; };  // `end` stays 0, so that 16 bits can be read from any byte
+struct CodePages { Block* blocks = nullptr; CodeMap* map = nullptr; bool listed = false; };  // for one page of memory
+
+// Writes to such a page have to leave the code alone, so they are not in the normal table but here, with a look at the map.
+// Windows keeps a lot of its data right next to code.
+struct alignas(32) GuardedTlb { uint32_t tag; uintptr_t addend; const CodePages* page; };
+
+struct TlbSet {
+    static constexpr uint32_t kSize = 256, kGuarded = 64;
+    Tlb read[kSize], write[kSize];
+    GuardedTlb guarded[kGuarded];
+    void clear() {
+        for (Tlb& t : read) t = {Tlb::kEmpty, 0};
+        for (Tlb& t : write) t = {Tlb::kEmpty, 0};
+        for (GuardedTlb& t : guarded) t = {Tlb::kEmpty, 0, nullptr};
+    }
+    // Where to write if the page has code, but not in these bytes. Otherwise null.
+    uint8_t* find_guarded(uint32_t la, uint32_t size) const {
+        const GuardedTlb& t = guarded[(la >> 12) % kGuarded];
+        if (t.tag != (la + size - 1) >> 12 || !t.page->map) return nullptr;
+        uint16_t bits;
+        std::memcpy(&bits, reinterpret_cast<const char*>(t.page->map->bits) + ((la & 0xFFF) >> 3), sizeof bits);
+        if (bits >> (la & 7) & ((1u << size) - 1)) return nullptr;
+        return reinterpret_cast<uint8_t*>(la + t.addend);
+    }
+};
 
 struct Cpu {
     // --- registers
@@ -164,6 +200,7 @@ struct Cpu {
     uint32_t event = 0;    // not 0: run() has something to do before the next block
     uint32_t code_page = 1, code_phys = 0;  // linear and physical address of the current code page
     uint32_t code_tag = 0;
+    uint32_t code_stamp = 0;  // changes when a linear address may lead to other code than before. For the jump table of the compiler
     Block* block = nullptr;
     TlbSet* tlb = nullptr;               // the one for the current privilege, or the one that stays empty
     Segment seg[SEG_COUNT];
@@ -190,6 +227,17 @@ struct Cpu {
     Fpu fpu;
     uint32_t msr_tr12 = 0, msr_events = 0;  // Pentium test and performance registers: kept, but without effect
     uint64_t tsc_offset = 0, counter[2] = {};
+
+    // Like `tlb`, for the pages that code runs in: a jump to another page needs no page walk.
+    struct alignas(16) CodePage {
+        uint32_t key, phys;
+        // These two stay when the page is forgotten. If it turns out to be at the same place as before, jumps that were known then are
+        // still right: those since the code_stamp `since` (without its lower 8 bits). Windows flushes the TLB all the time.
+        uint32_t last, since;
+        static constexpr uint32_t kCount = 1024, VALID = 1, USER = 2;  // key: linear address of the page with these bits, or 0
+        static uint32_t slot(uint32_t la) { return (la >> 12 ^ la >> 22) % kCount; }
+    };
+    CodePage code_tlb[CodePage::kCount] = {};
 
     explicit Cpu(Bus& bus, Model m = Model::I386);
     Cpu(const Cpu&) = delete;
@@ -272,9 +320,24 @@ struct Cpu {
             uint32_t la = sg.base + off;
             const Tlb& t = tlb->write[(la >> 12) & (TlbSet::kSize - 1)];
             if (EMU_LIKELY(t.has(la, sizeof(T)))) return reinterpret_cast<uint8_t*>(la + t.addend);
+            static_assert(sizeof(T) <= 8);
+            return tlb->find_guarded(la, sizeof(T));
         }
         return nullptr;
     }
+    // The same, and looks for the page if it is not in the TLB.
+    template <class T> EMU_INLINE uint8_t* modify_ptr(int s, uint32_t off) {
+        if (uint8_t* p = write_ptr<T>(s, off); EMU_LIKELY(p != nullptr)) return p;
+        if (!seg[s].writable.has(off, sizeof(T))) return nullptr;
+        const uint32_t la = seg[s].base + off;
+        const uintptr_t addend = refill(*this, la, sizeof(T), true);
+        return addend ? reinterpret_cast<uint8_t*>(la + addend) : nullptr;
+    }
+    // Puts the page of `la` into the TLB if it is normal memory and the access is allowed, and returns host address - linear address.
+    // 0: this needs the slow way. Then nothing has changed, except that the page may be marked as accessed.
+    static uintptr_t refill(Cpu& c, uint32_t la, uint32_t size, uint32_t write);
+    // Loads DS, ES, FS or GS in protected mode if that is simple. 0: it needs the slow way, and nothing has changed.
+    static uint32_t quick_segment(Cpu& c, uint32_t s, uint32_t sel);
     void check_write(const Insn* i, int s, uint32_t off, uint32_t size);  // faults if a write there would fault
     // Descriptors, task state and so on are always read with the rights of level 0.
     uint32_t read_linear(const Insn* i, uint32_t la, uint32_t size);
@@ -288,23 +351,40 @@ struct Cpu {
 
     // --- finding code
     // Large enough for a whole operating system: Linux spent a quarter of the time decoding with 8192 entries and 8 MB.
-    static constexpr uint32_t kTableSize = 1u << 17;
-    static constexpr size_t kArenaSize = 32u << 20;
+    static constexpr uint32_t kTableSize = 1u << 18;
+    static constexpr size_t kArenaSize = 64u << 20;
     struct Entry { uint32_t phys, tag; Block* block; };
     Lazy<Entry> table{kTableSize};     // tag 0 is never valid
-    static uint32_t slot(uint32_t phys) { return (phys ^ phys >> 13) & (kTableSize - 1); }
+    // A block can be in this place or in the one next to it (slot ^ 1). The pages are spread at random, the blocks of a page stay together
+    static uint32_t slot(uint32_t phys, uint32_t tag) { return (phys + ((phys >> 12 ^ tag << 20) * 0x9E3779B1u >> 14)) & (kTableSize - 1); }
+    EMU_INLINE Entry* find_entry(uint32_t phys, uint32_t tag) const {
+        Entry* e = &table[slot(phys, tag)];
+        if (EMU_LIKELY(e->phys == phys && e->tag == tag)) return e;
+        e = &table[slot(phys, tag) ^ 1];
+        return e->phys == phys && e->tag == tag ? e : nullptr;
+    }
     // First instruction of the block at cs:eip if it is already decoded and nothing asks for attention, else null.
     EMU_INLINE const Insn* lookup() {
         if (EMU_UNLIKELY(budget <= 0 || event)) return nullptr;
-        uint32_t la = seg[CS].base + eip;
-        if (EMU_UNLIKELY((la & ~0xFFFu) != code_page)) return nullptr;
-        uint32_t phys = code_phys | (la & 0xFFF);
-        const Entry& e = table[slot(phys)];
-        if (EMU_UNLIKELY(e.phys != phys || e.tag != code_tag)) return nullptr;
-        if (EMU_UNLIKELY(uint64_t(eip) + e.block->bytes > uint64_t(cs_limit) + 1)) return nullptr;
-        return enter(e.block);
+        const uint32_t la = seg[CS].base + eip;
+        if (EMU_UNLIKELY((la & ~0xFFFu) != code_page)) {
+            const CodePage& page = code_tlb[CodePage::slot(la)];
+            if (EMU_UNLIKELY(page.key != ((la & ~0xFFFu) | CodePage::VALID | (code_tag & LEVEL3) / (LEVEL3 / CodePage::USER)))) return nullptr;
+            code_page = la & ~0xFFFu;
+            code_phys = page.phys;
+        }
+        const uint32_t phys = code_phys | (la & 0xFFF);
+        const Entry* const e = find_entry(phys, code_tag);
+        if (EMU_UNLIKELY(!e || uint64_t(eip) + e->block->bytes > uint64_t(cs_limit) + 1)) return nullptr;
+        return enter(e->block);
     }
     const Insn* find_block();          // the same, but decodes the block if necessary
+
+    // --- compiled code (core/jit). Without it, the interpreter does everything
+    // It is on from the start wherever it is possible. The environment variable EMU386_JIT decides otherwise, see use_jit().
+    std::unique_ptr<Jit> jit;
+    static constexpr uint32_t kCompileAfter = 32;
+    bool use_jit(uint32_t after = kCompileAfter);  // compiles blocks that have run so often. 0: only interpret. Returns what is the case
 
     // For decode.cpp and tests
     int fetch(uint32_t at_eip, uint8_t& out);  // -1, or the exception that prevents it. Page faults leave details in cr2 and error below
@@ -313,17 +393,46 @@ struct Cpu {
     bool fpu_ready(const Insn* i);
     bool fpu_execute(const Insn* i);
 
-    // Decoded code depends on these, so they are part of its identity.
-    void update_tag() { code_tag = generation << 3 | uint32_t(prot) << 2 | uint32_t(single) << 1 | uint32_t(big); }
+    // The situation in which a block runs. Decoding depends on the first three, compiled code on all of them, so they are part of
+    // the block's identity. Call update_tag() whenever one of them may have changed.
+    enum Situation : uint32_t {
+        BIG_CODE = 1, SINGLE = 2, PROTECTED = 4,
+        BIG_STACK = 8,        // ESP is used, not SP
+        LEVEL3 = 16,          // privilege level 3
+        FLAT_CODE = 32,       // the code segment begins at 0 and ends at the end of a page
+        FLAT_DATA = 64,       // DS, ES and SS are all flat in the sense of Segment::ALL,
+        FLAT_ABOVE = 128,     // or at least in the sense of Segment::ABOVE. Never both bits
+        GENERATION = 256,     // the rest is a number that changes when all code is forgotten
+    };
+    uint32_t situation() const {
+        uint32_t s = (big ? BIG_CODE : 0) | (single ? SINGLE : 0) | (prot ? PROTECTED : 0) | (sp_mask == ~0u ? BIG_STACK : 0) | (cpl == 3 ? LEVEL3 : 0);
+        if (!seg[CS].base && big && (cs_limit & 0xFFF) == 0xFFF) s |= FLAT_CODE;
+        if (!(seg[DS].base | seg[ES].base | seg[SS].base)) {
+            const auto least = std::min({seg[DS].flat, seg[ES].flat, seg[SS].flat});
+            s |= least == Segment::ALL ? FLAT_DATA : least == Segment::ABOVE ? FLAT_ABOVE : 0;
+        }
+        return s;
+    }
+    void update_tag() {
+        const uint32_t s = situation();
+        if (s & FLAT_CODE && cs_limit != flat_limit_[s & LEVEL3 ? 1 : 0]) {  // hardly ever: each level has one such segment
+            flat_limit_[s & LEVEL3 ? 1 : 0] = cs_limit;
+            new_epoch();
+        }
+        code_tag = generation * GENERATION | s;
+        code_stamp = epoch_ * GENERATION | s;
+    }
     bool log_writes = false;           // tests: send every write through the slow path and record it
     std::vector<uint32_t> write_log;
 
 private:
+    friend class Compiler;  // jit.cpp
     // For levels 0 to 2, and for level 3. The third one is always empty: it is in use while programs have asked for
     // alignment checks, so that every access takes the slow path, which does them.
     enum { SYSTEM, USER, EMPTY };
     TlbSet tlbs_[3];
     const uint8_t* code_host_ = nullptr;     // memory of the current code page, if it is not a device
+    uint32_t devices_[16] = {};              // pages where refill() found no memory
     uint32_t large_[32] = {};                // 4 MB areas whose pages came from one large page since the last flush
     Bus& bus_;
     std::jmp_buf jump_;
@@ -338,16 +447,16 @@ private:
     bool watching_ = false;                  // debug registers are in use: one instruction at a time, no TLB
     uint32_t watch_hits_ = 0;
     uint32_t generation = 0;
+    uint32_t epoch_ = 1;                     // for code_stamp, 24 bits
+    uint32_t flat_limit_[2] = {};            // cs_limit of the last flat code segment, for level 3 and the others
+    void new_epoch() { if (++epoch_ >> 24) { epoch_ = 1; if (jit) jit->forget_jumps(); } }
 
-    // A page with decoded code has a map with one bit per byte: may this byte belong to a block?
-    struct CodeMap { uint64_t bits[64]; };
-    struct Page { Block* blocks = nullptr; CodeMap* map = nullptr; bool listed = false; };
-    std::vector<Page> pages_;
+    std::vector<CodePages> pages_;
     std::vector<uint32_t> code_pages_;                 // pages that have had a map since the last flush
     std::vector<std::unique_ptr<CodeMap>> maps_;       // all maps
     std::vector<CodeMap*> free_maps_;                  // unused ones, all zero
     static uint64_t map_bits(uint32_t from, uint32_t to) { return ~0ull << (from & 63) & ~0ull >> (63 - (to & 63)); }  // in one word
-    void release_map(Page& pg);
+    void release_map(CodePages& pg);
     Lazy<uint8_t> arena_{kArenaSize};
     size_t arena_used_ = 0;
 
@@ -362,7 +471,7 @@ private:
     Place operand(const Insn* i, int s, uint32_t off, uint32_t size, bool write);  // with all checks
     uint32_t read_place(const Place& p, uint32_t size);
     void write_place(const Insn* i, const Place& p, uint32_t v, uint32_t size);
-    void fill(Tlb (&set)[TlbSet::kSize], uint32_t la, uint32_t phys, bool write);
+    void fill(TlbSet& set, uint32_t la, uint32_t phys, bool write);
     void watch(uint32_t la, uint32_t size, bool write);
     uint32_t code_breakpoints(uint32_t la) const;
     // protect.cpp
@@ -384,9 +493,20 @@ private:
     void invalidate(const Insn* i, uint32_t phys, uint32_t size);
     EMU_INLINE const Insn* enter(Block* b) { block = b; budget -= b->count; return b->insns; }
     Block* decode_block(uint32_t phys);
+    // Instructions that go on in the next page are not in the table, because they depend on two pages. But if the bytes are the same as
+    // last time, they don't have to be decoded again. Some are in the middle of a loop.
+    struct Crossing {
+        uint32_t phys = 0, tag = 0;
+        uint8_t bytes[16] = {};
+        alignas(Block) uint8_t block[sizeof(Block) + sizeof(Insn)];
+    };
+    Crossing crossing_[32];
+    void forget(Block& b);
+    static void count_runs(Cpu& c, const Insn* i);
     void set_single(bool on) { single = on; update_tag(); }
     void on_fault();
     void exec_one();
+    void start(const Insn* i, Handler fn) { if (jit) jit->enter(*this, i, fn); else fn(*this, i); }
 };
 
 // Decodes one instruction at cs:`at`. Returns false if it could not be fetched or is not allowed (`vector` is set).

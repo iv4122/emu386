@@ -424,6 +424,32 @@ void Ide::data_write(int n, uint32_t value, int size) {
     if (c.at >= c.end) data_done(n);
 }
 
+// Where the next `count` elements are, without the last one of the block, which has consequences.
+uint8_t* Ide::data_block(uint16_t port, bool write, uint32_t& count, int size) {
+    const int n = port & 0x80 ? 0 : 1;
+    Channel& c = ch_[n];
+    if ((bm_base_ && (port & 0xFFF0) == bm_base_) || port == kControl[n] || port & 7 || c.selected().kind == Kind::None || !(c.selected().status & DRQ)) return nullptr;
+    if (write ? c.phase != Phase::Writing : c.phase != Phase::Reading && c.phase != Phase::PacketData) return nullptr;
+    const size_t elements = (c.end - c.at) / size_t(size);
+    if (elements < 2) return nullptr;
+    count = uint32_t(std::min<size_t>(count, elements - 1));
+    uint8_t* const p = c.buffer.data() + c.at;
+    c.at += count * size_t(size);
+    return p;
+}
+uint32_t Ide::io_read_block(uint16_t port, uint8_t* to, uint32_t count, int size) {
+    const uint8_t* const p = data_block(port, false, count, size);
+    if (!p) return 0;
+    std::memcpy(to, p, count * size_t(size));
+    return count;
+}
+uint32_t Ide::io_write_block(uint16_t port, const uint8_t* from, uint32_t count, int size) {
+    uint8_t* const p = data_block(port, true, count, size);
+    if (!p) return 0;
+    std::memcpy(p, from, count * size_t(size));
+    return count;
+}
+
 // The guest has moved the whole block.
 void Ide::data_done(int n) {
     Channel& c = ch_[n];

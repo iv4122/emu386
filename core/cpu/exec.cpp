@@ -53,7 +53,7 @@ template <class T> EMU_INLINE T operand(Cpu& c, const Insn* i, int place) {
 
 // Read-modify-write of memory. `f` returns the new value and may set flags.
 template <class T, class F> EMU_INLINE void modify(Cpu& c, const Insn* i, u32 off, F f) {
-    if (uint8_t* p = c.write_ptr<T>(i->seg, off); EMU_LIKELY(p != nullptr)) {
+    if (uint8_t* p = c.modify_ptr<T>(i->seg, off); EMU_LIKELY(p != nullptr)) {
         T v;
         std::memcpy(&v, p, sizeof v);
         v = f(v);
@@ -182,6 +182,13 @@ template <int Op, int Place, class T> H(h_unary) {
 
 // Multiplication sets CF and OF; the other flags are undefined, they follow the low half here.
 enum { MUL, IMUL, DIV, IDIV };
+template <int Op, class T> EMU_INLINE void set_multiplied(Flags& f, Wide<T> r) {
+    using W = Wide<T>;
+    const bool over = Op == MUL ? T(r >> kBits<T>) != 0 : S<W>(r) != S<W>(S<T>(T(r)));
+    set_result(f, T(r));
+    f.cin = 0;
+    f.set_cf_of(over, over);
+}
 template <int Op, int Place, class T> H(h_muldiv) {
     using W = Wide<T>;
     const T b = operand<T>(c, i, Place);
@@ -190,10 +197,7 @@ template <int Op, int Place, class T> H(h_muldiv) {
         W r = Op == MUL ? W(W(acc<T>(c)) * b) : W(S<W>(S<T>(acc<T>(c))) * S<W>(S<T>(b)));
         lo = T(r);
         hi = T(r >> kBits<T>);
-        const bool over = Op == MUL ? hi != 0 : S<W>(r) != S<W>(S<T>(lo));
-        set_result(c.f, lo);
-        c.f.cin = 0;
-        c.f.set_cf_of(over, over);
+        set_multiplied<Op, T>(c.f, r);
     } else {
         const T high = sizeof(T) == 1 ? T(c.r[EAX] >> 8) : T(c.r[EDX]);
         const W a = W(W(high) << kBits<T> | acc<T>(c));
@@ -397,13 +401,19 @@ template <class T> H(h_pop_mem) {
     c.r[ESP] = after;
     NEXT;
 }
+// STI and a load of SS keep interrupts away until the next instruction is done. If nothing is waiting, and if that instruction surely runs
+// before run() has the next look, there is nothing to do.
+EMU_INLINE void hold_interrupts(Cpu& c, Cpu::Inhibit what) {
+    if (!c.irq_line && !c.event && c.budget > 1 && !(c.eflags & F_TF)) return;
+    c.inhibit = what;
+    c.event = 1;
+}
 template <class T, bool Stack> H(h_pop_seg) {
     const u32 sp = merge(c.r[ESP], c.r[ESP] + u32(sizeof(T)), c.sp_mask);
     c.load_seg(i, i->aux, peek<u16>(c, i, 0));
     c.r[ESP] = sp;
     if (Stack) {
-        c.inhibit = Cpu::TRAPS;
-        c.event = 1;
+        hold_interrupts(c, Cpu::TRAPS);
         END_BLOCK;
     }
     NEXT;
@@ -481,8 +491,7 @@ template <int Place, class T> H(h_mov_rm_seg) {
 template <int Place, bool Stack> H(h_mov_seg) {
     c.load_seg(i, i->aux, operand<u16>(c, i, Place));
     if (Stack) {
-        c.inhibit = Cpu::TRAPS;
-        c.event = 1;
+        hold_interrupts(c, Cpu::TRAPS);
         END_BLOCK;
     }
     NEXT;
@@ -644,6 +653,44 @@ EMU_INLINE void advance(Cpu& c, const Insn* i, int reg, u32 by) { c.r[reg] = mer
         }                                                                      \
     }
 
+// How many elements from `off` on are in the same page of ordinary memory and inside of the segment, at most `count`. `p` gets their place.
+template <class T> EMU_INLINE u32 stretch(const Cpu& c, const Insn* i, int s, u32 off, u32 count, bool write, u8*& p) {
+    const Segment& sg = c.seg[s];
+    const Window& w = write ? sg.writable : sg.readable;
+    const u32 la = sg.base + off, page = la >> 12;
+    const Tlb& t = (write ? c.tlb->write : c.tlb->read)[page % TlbSet::kSize];
+    if (t.tag != page || uint64_t(off) - w.low > w.span) return 0;
+    p = reinterpret_cast<u8*>(la + t.addend);
+    uint64_t bytes = std::min<uint64_t>(0x1000 - (la & 0xFFF), w.span - (off - w.low) + 1);
+    bytes = std::min(bytes, uint64_t(i->amask) - off + 1);
+    return u32(std::min<uint64_t>(count, bytes / sizeof(T)));
+}
+// The same as many rounds of REPEAT, for as long as nothing can happen in between: in ordinary memory, upwards, without an event.
+template <class T> EMU_NOINLINE void copy_stretch(Cpu& c, const Insn* i) {
+    while (const u32 count = (c.r[ECX] & i->amask) - 1) {  // one is done but not counted yet
+        u8 *from, *to;
+        u32 n = stretch<T>(c, i, i->seg, c.r[ESI] & i->amask, count, false, from);
+        if (n) n = stretch<T>(c, i, ES, c.r[EDI] & i->amask, n, true, to);
+        const size_t bytes = n * sizeof(T);
+        if (!n || size_t(to - from) < bytes) return;  // copying upwards into the source repeats a pattern: one by one
+        std::memmove(to, from, bytes);
+        advance(c, i, ECX, 0 - n);
+        advance(c, i, ESI, u32(bytes));
+        advance(c, i, EDI, u32(bytes));
+    }
+}
+template <class T> EMU_NOINLINE void fill_stretch(Cpu& c, const Insn* i) {
+    while (const u32 count = (c.r[ECX] & i->amask) - 1) {  // one is done but not counted yet
+        u8* to;
+        const u32 n = stretch<T>(c, i, ES, c.r[EDI] & i->amask, count, true, to);
+        if (!n) return;
+        const T v = acc<T>(c);
+        for (u32 k = 0; k < n; k++) std::memcpy(to + k * sizeof(T), &v, sizeof v);
+        advance(c, i, ECX, 0 - n);
+        advance(c, i, EDI, n * u32(sizeof(T)));
+    }
+}
+
 template <bool Rep, class T> H(h_movs) {
     const u32 d = stride<T>(c);
     auto one = [&]() ALWAYS {
@@ -651,6 +698,7 @@ template <bool Rep, class T> H(h_movs) {
         c.write<T>(i, ES, c.r[EDI] & i->amask, v);
         advance(c, i, ESI, d);
         advance(c, i, EDI, d);
+        if (Rep && d == sizeof(T) && !c.event) copy_stretch<T>(c, i);
         return true;
     };
     if constexpr (Rep) { REPEAT(one) } else one();
@@ -661,6 +709,7 @@ template <bool Rep, class T> H(h_stos) {
     auto one = [&]() ALWAYS {
         c.write<T>(i, ES, c.r[EDI] & i->amask, acc<T>(c));
         advance(c, i, EDI, d);
+        if (Rep && d == sizeof(T) && !c.event) fill_stretch<T>(c, i);
         return true;
     };
     if constexpr (Rep) { REPEAT(one) } else one();
@@ -682,9 +731,17 @@ template <bool Rep, class T> H(h_ins) {
     check_port<T>(c, i, u16(c.r[EDX]));
     auto one = [&]() ALWAYS {
         const u32 off = c.r[EDI] & i->amask;
-        c.check_write(i, ES, off, sizeof(T));  // reading a port cannot be undone
+        if (!c.write_ptr<T>(ES, off)) c.check_write(i, ES, off, sizeof(T));  // reading a port cannot be undone
         c.write<T>(i, ES, off, T(c.bus().io_read(u16(c.r[EDX]), sizeof(T))));
         advance(c, i, EDI, d);
+        if (Rep && d == sizeof(T) && !c.event) {
+            u8* to;
+            u32 n = stretch<T>(c, i, ES, c.r[EDI] & i->amask, (c.r[ECX] & i->amask) - 1, true, to);
+            if (n && (n = c.bus().io_read_block(u16(c.r[EDX]), to, n, sizeof(T)))) {
+                advance(c, i, ECX, 0 - n);
+                advance(c, i, EDI, n * u32(sizeof(T)));
+            }
+        }
         return true;
     };
     if constexpr (Rep) { REPEAT(one) } else one();
@@ -697,6 +754,14 @@ template <bool Rep, class T> H(h_outs) {
         const T v = c.read<T>(i, i->seg, c.r[ESI] & i->amask);
         c.bus().io_write(u16(c.r[EDX]), v, sizeof(T));
         advance(c, i, ESI, d);
+        if (Rep && d == sizeof(T) && !c.event) {
+            u8* from;
+            u32 n = stretch<T>(c, i, i->seg, c.r[ESI] & i->amask, (c.r[ECX] & i->amask) - 1, false, from);
+            if (n && (n = c.bus().io_write_block(u16(c.r[EDX]), from, n, sizeof(T)))) {
+                advance(c, i, ECX, 0 - n);
+                advance(c, i, ESI, n * u32(sizeof(T)));
+            }
+        }
         return true;
     };
     if constexpr (Rep) { REPEAT(one) } else one();
@@ -808,8 +873,7 @@ H(h_sti) {
     io_sensitive(c, i);
     if (!(c.eflags & F_IF)) {
         c.eflags |= F_IF;
-        c.inhibit = Cpu::INTERRUPTS;
-        c.event = 1;
+        hold_interrupts(c, Cpu::INTERRUPTS);
     }
     END_BLOCK;
 }
@@ -1037,6 +1101,46 @@ H(h_fault) {
 
 Handler handler_fault() { return h_fault; }
 Handler handler_resync() { return h_resync; }
+
+// Compiled code remembers what made the flags and leaves the rest to this function. See pending:: in jit.h.
+void resolve_flags(Cpu& c, u32 a, u32 b, u32 r, u32 kind) {
+    namespace p = pending;
+    const auto sized = [](u32 size, auto f) { if (size == 0) f(u8()); else if (size == 1) f(u16()); else f(u32()); };
+    const u32 base = kind & p::BASE;
+    if (base >= p::ADC) {
+        c.f.set_cf_of((base - p::ADC) & 1, false);
+        const u32 form = base - p::ADC;
+        sized(form < 4 ? 2 : form < 8 ? 0 : 1, [&](auto t) {
+            using T = decltype(t);
+            if (form & 2) alu_op<SBB, T>(c, T(a), T(b));
+            else alu_op<ADC, T>(c, T(a), T(b));
+        });
+    } else if (base == p::MUL_WIDE) {
+        set_multiplied<MUL, u32>(c.f, u64(a) * b);
+    } else if (base == p::IMUL_WIDE) {
+        set_multiplied<IMUL, u32>(c.f, u64(int64_t(int32_t(a)) * int32_t(b)));
+    } else if (base) {
+        sized((base - 1) % 3, [&](auto t) {
+            using T = decltype(t);
+            switch (base - (base - 1) % 3) {
+                case p::ADD: alu_op<ADD, T>(c, T(a), T(b)); break;
+                case p::SUB: alu_op<SUB, T>(c, T(a), T(b)); break;
+                case p::LOGIC: set_logic(c.f, T(a)); break;
+                case p::SHL: shift_op<SHL, T>(c, T(a), b); break;
+                case p::SHR: shift_op<SHR, T>(c, T(a), b); break;
+                case p::SAR: shift_op<SAR, T>(c, T(a), b); break;
+                default: if constexpr (sizeof(T) > 1) imul_trunc<T>(c, T(a), T(b)); break;
+            }
+        });
+    }
+    if (const u32 step = kind >> 8) {
+        sized((step - 1) % 3, [&](auto t) {
+            using T = decltype(t);
+            if (step < (p::DEC >> 8)) unary_op<INC, T>(c, T(T(r) - 1));
+            else unary_op<DEC, T>(c, T(T(r) + 1));
+        });
+    }
+}
 
 void dispatch(Cpu& c, const Insn*) {
     if (c.budget <= 0 || c.event) return;

@@ -22,6 +22,9 @@ public:
     // Unconnected ports read as all ones.
     virtual uint32_t io_read(uint16_t port, int size) { (void)port; (void)size; return ~0u; }
     virtual void io_write(uint16_t port, uint32_t value, int size) { (void)port; (void)value; (void)size; }
+    // Many of them at once, `size` bytes each. Returns how many were moved, and those must have had no other effect. 0: one by one, please
+    virtual uint32_t io_read_block(uint16_t port, uint8_t* to, uint32_t count, int size) { (void)port; (void)to; (void)count; (void)size; return 0; }
+    virtual uint32_t io_write_block(uint16_t port, const uint8_t* from, uint32_t count, int size) { (void)port; (void)from; (void)count; (void)size; return 0; }
 
     std::vector<uint8_t>& ram() { return ram_; }
 

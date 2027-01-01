@@ -2,12 +2,16 @@
 # The M6 check: Windows 98 in the app on the phone. Run in Git Bash, phone unlocked, app installed (debug build). About 5 minutes.
 #   tools/phone_windows98.sh IMAGE [TIMES]      IMAGE: folder name in the app, for example windows-98-se. TIMES: starts in a row, 10
 # It works with a copy of the image and deletes it at the end. Pictures go to build/phone-w98; look at 05-cpu-z.png.
-# The image must have been shut down. It must come from images/win98-test, because the disk check at the end needs the original.
+# The copy goes back to the original disk of the image first, so it doesn't matter what has been done in the image since.
+# It must come from images/win98-test, because the disk check at the end needs the original.
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
 adb="${ADB:-$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe}"
 app=org.emu386.app; files=/sdcard/Android/data/$app/files; out=build/phone-w98; rm -rf $out; mkdir -p $out
 original=${DISK:-images/win98-test/disk.img}
+# Someone may be using the app right now. Installing or stopping it would be a power cut for the PC that is running there
+in_use() { "$adb" shell "am broadcast -n $app/.TestReceiver --es do status" 2> /dev/null | grep -q 'paused.:false'; }
+in_use && { echo "A PC is running in the app on the phone. Go back to the list there first, which keeps its session."; exit 1; }
 failed=0
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; failed=$((failed + 1)); "$adb" exec-out screencap -p > "$out/fail-$failed.png"; }
@@ -34,6 +38,7 @@ PY
 
 sh "am force-stop $app; mkdir -p $files/check; am start -W -n $app/.MainActivity" > /dev/null
 vm=$(test_ duplicate --es image "$1"); case $vm in *-copy*) ;; *) echo "can't copy $1: $vm"; exit 1;; esac
+[ "$(test_ reset --es image $vm)" = ok ] || { echo "can't reset $vm"; exit 1; }
 
 for ((n = 1; n <= ${2:-10}; n++)); do
     open_ "--ez fresh true"

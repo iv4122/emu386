@@ -7,6 +7,10 @@ cd "$(dirname "$0")/.."
 adb="${ADB:-$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe}"
 secs=${1:-0}
 app=org.emu386.app
+# Someone may be using the app right now. Installing it would be a power cut for the PC that is running there
+if "$adb" shell "am broadcast -n $app/.TestReceiver --es do status" 2> /dev/null | grep -q 'paused.:false'; then
+    echo "A PC is running in the app on the phone. Go back to the list there first, which keeps its session."; exit 1
+fi
 "$adb" install -r app/build/outputs/apk/debug/app-debug.apk
 "$adb" shell am force-stop $app
 "$adb" logcat -c

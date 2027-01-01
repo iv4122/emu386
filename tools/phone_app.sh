@@ -6,6 +6,9 @@ export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
 adb="${ADB:-$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe}"
 app=org.emu386.app; files=/sdcard/Android/data/$app/files; out=build/phone-app; mkdir -p $out
+# Someone may be using the app right now. Installing or stopping it would be a power cut for the PC that is running there
+in_use() { "$adb" shell "am broadcast -n $app/.TestReceiver --es do status" 2> /dev/null | grep -q 'paused.:false'; }
+in_use && { echo "A PC is running in the app on the phone. Go back to the list there first, which keeps its session."; exit 1; }
 failed=0
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; failed=$((failed + 1)); "$adb" exec-out screencap -p > "$out/fail-$failed.png"; }

@@ -13,9 +13,11 @@ enum : uint32_t { DR6_BD = 1u << 13, DR6_BS = 1u << 14 };
 
 Cpu::Cpu(Bus& bus, Model m) : model(m), bus_(bus), pages_((bus.ram().size() + 4095) / 4096) {
     tlb = &tlbs_[SYSTEM];
-    for (Tlb* side : {tlbs_[EMPTY].read, tlbs_[EMPTY].write}) std::fill_n(side, TlbSet::kSize, Tlb{Tlb::kEmpty, 0});
+    tlbs_[EMPTY].clear();
     flush_tlb();
     reset();
+    const char* const after = std::getenv("EMU386_JIT");
+    use_jit(after ? uint32_t(std::atoi(after)) : kCompileAfter);
 }
 
 void Cpu::reset() {
@@ -77,34 +79,46 @@ void Cpu::state(StateIo& s) {
 }
 
 void Cpu::flush_tlb() {
-    for (TlbSet* set : {&tlbs_[SYSTEM], &tlbs_[USER]}) {
-        for (Tlb& t : set->read) t = {Tlb::kEmpty, 0};
-        for (Tlb& t : set->write) t = {Tlb::kEmpty, 0};
-    }
+    tlbs_[SYSTEM].clear();
+    tlbs_[USER].clear();
     std::memset(large_, 0, sizeof large_);
+    for (CodePage& p : code_tlb) p.key = 0;
+    std::memset(devices_, 0xFF, sizeof devices_);
     code_page = 1;
+    new_epoch();
+    update_tag();
 }
 
 void Cpu::flush_page(uint32_t la) {
     const bool large = large_[la >> 27] >> (la >> 22 & 31) & 1;
-    const uint32_t keep = large ? 0xFFC00000 : 0xFFFFF000;  // of a large page, any part may be cached
-    for (TlbSet& set : tlbs_)
+    const uint32_t keep = large ? 0xFFC00000 >> 12 : 0xFFFFF;  // of a large page, any part may be cached
+    for (TlbSet& set : tlbs_) {
+        for (GuardedTlb& t : set.guarded) if (!((t.tag ^ la >> 12) & keep)) t.tag = Tlb::kEmpty;
         for (Tlb* side : {set.read, set.write})
             for (uint32_t n = large ? 0 : la >> 12 & (TlbSet::kSize - 1), end = large ? TlbSet::kSize : n + 1; n < end; n++)
-                if (!((side[n].tag ^ la) & keep)) side[n].tag = Tlb::kEmpty;
+                if (!((side[n].tag ^ la >> 12) & keep)) side[n].tag = Tlb::kEmpty;
+    }
+    if (CodePage& p = code_tlb[CodePage::slot(la)]; !large && p.key >> 12 == la >> 12) p.key = 0;
+    if (large) for (CodePage& p : code_tlb) if (!((p.key ^ la) >> 12 & keep)) p.key = 0;
+    std::memset(devices_, 0xFF, sizeof devices_);
     code_page = 1;
+    new_epoch();
+    update_tag();
 }
 
 void Cpu::flush_code() {
     generation++;
+    new_epoch();
     update_tag();
     for (uint32_t p : code_pages_) {
         release_map(pages_[p]);
-        pages_[p] = Page{};
+        pages_[p] = CodePages{};
     }
     code_pages_.clear();
+    if (jit) jit->flush();
     arena_used_ = 0;
     block = nullptr;
+    code_page = 1;  // compiled code that is running has to leave
 }
 
 void Cpu::set_eflags(uint32_t value, uint32_t mask) {
@@ -124,6 +138,7 @@ void Cpu::load_seg_real(int s, uint16_t sel) {
         seg[CS].access = uint16_t((seg[CS].access & 0xF000) | Segment().access);
         seg[CS].update();
     }
+    update_tag();
 }
 
 uint32_t Cpu::signature() const { return model == Model::I386 ? 0x0308 : model == Model::I486 ? 0x0422 : 0x052C; }
@@ -234,11 +249,34 @@ void Cpu::write_place(const Insn* i, const Place& p, uint32_t v, uint32_t size) 
 }
 
 // Remembers a translation. For writes only after a page walk for writing, so that the dirty bit is set.
-void Cpu::fill(Tlb (&set)[TlbSet::kSize], uint32_t la, uint32_t phys, bool write) {
-    if (watching_ || &set == &tlbs_[EMPTY].read || &set == &tlbs_[EMPTY].write) return;
-    if (write && (log_writes || (phys >> 12 < pages_.size() && pages_[phys >> 12].map))) return;
-    if (uint8_t* p = bus_.page(phys & ~0xFFFu, write))
-        set[(la >> 12) & (TlbSet::kSize - 1)] = {la & ~0xFFFu, reinterpret_cast<uintptr_t>(p) - (la & ~0xFFFu)};
+void Cpu::fill(TlbSet& set, uint32_t la, uint32_t phys, bool write) {
+    if (watching_ || &set == &tlbs_[EMPTY] || (write && log_writes)) return;
+    uint8_t* const p = bus_.page(phys & ~0xFFFu, write);
+    if (!p) return;
+    const uint32_t tag = la >> 12;
+    const uintptr_t addend = reinterpret_cast<uintptr_t>(p) - (la & ~0xFFFu);
+    if (write && phys >> 12 < pages_.size() && pages_[phys >> 12].map) set.guarded[tag % TlbSet::kGuarded] = {tag, addend, &pages_[phys >> 12]};
+    else (write ? set.write : set.read)[tag % TlbSet::kSize] = {tag, addend};
+}
+
+uintptr_t Cpu::refill(Cpu& c, uint32_t la, uint32_t size, uint32_t write) {
+    const uint32_t tag = la >> 12;
+    uint32_t& device = c.devices_[tag % 16];
+    if (device == tag || (la + size - 1) >> 12 != tag || c.watching_ || c.tlb == &c.tlbs_[EMPTY] || (write && c.log_writes)) return 0;
+    uint32_t phys = 0, error = 0;
+    if (!c.walk(la, write, c.cpl == 3, phys, error)) return 0;
+    uint8_t* const p = c.bus_.page(phys & ~0xFFFu, write);
+    if (!p) { device = tag; return 0; }
+    const uintptr_t addend = reinterpret_cast<uintptr_t>(p) - (la & ~0xFFFu);
+    if (const CodePages* page = write && phys >> 12 < c.pages_.size() ? &c.pages_[phys >> 12] : nullptr; page && page->map) {
+        const uint32_t first = phys & 0xFFF, last = first + size - 1;
+        if (page->map->bits[first >> 6] & map_bits(first, std::min(last, first | 63))) return 0;
+        if (last > (first | 63) && page->map->bits[last >> 6] & map_bits(last & ~63u, last)) return 0;
+        c.tlb->guarded[tag % TlbSet::kGuarded] = {tag, addend, page};
+    } else {
+        (write ? c.tlb->write : c.tlb->read)[tag % TlbSet::kSize] = {tag, addend};
+    }
+    return addend;
 }
 
 uint32_t Cpu::read_linear(const Insn* i, uint32_t la, uint32_t size) {
@@ -249,17 +287,18 @@ uint32_t Cpu::read_linear(const Insn* i, uint32_t la, uint32_t size) {
         return v;
     }
     const Place p = locate(i, la, size, false, false);
-    fill(tlbs_[SYSTEM].read, la, p.first, false);
+    fill(tlbs_[SYSTEM], la, p.first, false);
     return read_place(p, size);
 }
 
 void Cpu::write_linear(const Insn* i, uint32_t la, uint32_t v, uint32_t size, bool user) {
-    Tlb (&set)[TlbSet::kSize] = tlbs_[user ? USER : SYSTEM].write;
-    const Tlb& t = set[(la >> 12) & (TlbSet::kSize - 1)];
+    TlbSet& set = tlbs_[user ? USER : SYSTEM];
+    const Tlb& t = set.write[(la >> 12) & (TlbSet::kSize - 1)];
     if (EMU_LIKELY(t.has(la, size))) {
         std::memcpy(reinterpret_cast<void*>(la + t.addend), &v, size);
         return;
     }
+    if (uint8_t* p = set.find_guarded(la, size)) { std::memcpy(p, &v, size); return; }
     const Place p = locate(i, la, size, true, user);
     write_place(i, p, v, size);
     fill(set, la, p.first, true);
@@ -285,7 +324,7 @@ Cpu::Place Cpu::operand(const Insn* i, int s, uint32_t off, uint32_t size, bool 
 
 uint32_t Cpu::read_slow(const Insn* i, int s, uint32_t off, uint32_t size) {
     const Place p = operand(i, s, off, size, false);
-    fill(tlb->read, seg[s].base + off, p.first, false);
+    fill(*tlb, seg[s].base + off, p.first, false);
     return read_place(p, size);
 }
 
@@ -294,7 +333,7 @@ void Cpu::check_write(const Insn* i, int s, uint32_t off, uint32_t size) { opera
 void Cpu::write_slow(const Insn* i, int s, uint32_t off, uint32_t v, uint32_t size) {
     const Place p = operand(i, s, off, size, true);
     write_place(i, p, v, size);
-    fill(tlb->write, seg[s].base + off, p.first, true);
+    fill(*tlb, seg[s].base + off, p.first, true);
 }
 
 // --- breakpoints of the debug registers
@@ -347,16 +386,21 @@ void Cpu::dma_write(uint32_t phys, const void* data, size_t size) {
     }
 }
 
-void Cpu::release_map(Page& pg) {
+void Cpu::release_map(CodePages& pg) {
     if (!pg.map) return;
     *pg.map = CodeMap{};
     free_maps_.push_back(pg.map);
     pg.map = nullptr;
 }
 
+void Cpu::forget(Block& b) {
+    b.unlink();
+    if (jit) jit->drop(b);
+}
+
 // A write hit a page with decoded code: drop the blocks it touched.
 void Cpu::invalidate(const Insn* i, uint32_t phys, uint32_t size) {
-    Page& pg = pages_[phys >> 12];
+    CodePages& pg = pages_[phys >> 12];
     const uint32_t first = phys & 0xFFF, last = first + size - 1;
     uint64_t hit = 0;
     for (uint32_t n = first; n <= last; n = (n | 63) + 1) {
@@ -370,10 +414,10 @@ void Cpu::invalidate(const Insn* i, uint32_t phys, uint32_t size) {
         next = b->next_in_page;
         const uint32_t from = b->phys & 0xFFF, to = from + b->bytes - 1;
         if (from > last || to < first) continue;
-        table[slot(b->phys)] = Entry{1, 0, nullptr};
+        if (Entry* e = find_entry(b->phys, b->tag)) *e = Entry{1, 0, nullptr};
         // The running block changed itself: leave it after this instruction.
         if (b == block && i && i + 1 < b->insns + b->count) const_cast<Insn*>(i)[1].fn = handler_resync();
-        b->unlink();
+        forget(*b);
     }
     if (!pg.blocks) release_map(pg);
 }
@@ -388,10 +432,10 @@ int Cpu::fetch(uint32_t at, uint8_t& out) {
         return -1;
     }
     const Tlb& t = tlb->read[(la >> 12) & (TlbSet::kSize - 1)];
-    if (EMU_LIKELY(t.tag == (la & ~0xFFFu))) { out = *reinterpret_cast<uint8_t*>(la + t.addend); return -1; }
+    if (EMU_LIKELY(t.has(la, 1))) { out = *reinterpret_cast<uint8_t*>(la + t.addend); return -1; }
     uint32_t phys = 0;
     if (!walk(la, false, cpl == 3, phys, fetch_error)) { fetch_address = la; return EX_PF; }
-    fill(tlb->read, la, phys, false);
+    fill(*tlb, la, phys, false);
     out = uint8_t(phys_read(phys, 1));
     return -1;
 }
@@ -400,8 +444,16 @@ Block* Cpu::decode_block(uint32_t phys) {
     constexpr size_t kLargest = sizeof(Block) + sizeof(Insn) * (kMaxBlock + 1);
     if (arena_used_ + kLargest > kArenaSize) flush_code();
     Block* b = reinterpret_cast<Block*>(&arena_[arena_used_]);
-    *b = Block{phys, 0, 0, nullptr, nullptr, {}};
+    *b = Block{phys, code_tag, 0, 0, 0, nullptr, nullptr, nullptr, jit ? jit->not_compiled() : nullptr, nullptr, {}};
+    code_host_ = code_page != 1 ? bus_.page(code_phys, false) : nullptr;
     const uint32_t room = 0x1000 - ((seg[CS].base + eip) & 0xFFF);  // bytes left in this page
+    Crossing& crossing = crossing_[(phys >> 12 ^ phys) % 32];
+    if (room < 15 && crossing.phys == phys && crossing.tag == code_tag) {  // 15: the longest instruction
+        Block* const known = reinterpret_cast<Block*>(crossing.block);
+        int k = 0;
+        for (uint8_t byte = 0; k < known->bytes && fetch(eip + uint32_t(k), byte) < 0 && byte == crossing.bytes[k]; k++) {}
+        if (k == known->bytes) return known;
+    }
     const int max = single ? 1 : kMaxBlock;
     uint32_t at = eip;
     bool ends = false, cacheable = true;
@@ -434,6 +486,7 @@ Block* Cpu::decode_block(uint32_t phys) {
     }
     b->count = uint16_t(n);
     b->bytes = uint16_t(at - eip);
+    b->first = b->insns[0].fn;
     if (!ends) {
         Insn in{};
         in.fn = handler_resync();
@@ -441,10 +494,19 @@ Block* Cpu::decode_block(uint32_t phys) {
         b->insns[n] = in;
     }
     uint32_t page = phys >> 12;
-    if (!cacheable || page >= pages_.size()) return b;  // not linked and arena not advanced: valid until the next decode
+    if (!cacheable || page >= pages_.size()) {  // not linked and arena not advanced: valid until the next decode
+        if (n == 1 && b->bytes > room && b->bytes <= 15 && b->first != handler_fault()) {
+            int k = 0;
+            while (k < b->bytes && fetch(eip + uint32_t(k), crossing.bytes[k]) < 0) k++;
+            crossing.phys = phys;
+            crossing.tag = k == b->bytes ? code_tag : 0;
+            std::memcpy(crossing.block, static_cast<void*>(b), sizeof crossing.block);
+        }
+        return b;
+    }
 
     arena_used_ += (sizeof(Block) + sizeof(Insn) * size_t(n + 1) + 63) & ~size_t(63);
-    Page& pg = pages_[page];
+    CodePages& pg = pages_[page];
     if (!pg.map) {
         if (free_maps_.empty()) {
             maps_.push_back(std::make_unique<CodeMap>());
@@ -458,13 +520,22 @@ Block* Cpu::decode_block(uint32_t phys) {
         uint8_t* host = bus_.page(phys & ~0xFFFu, true);
         for (TlbSet& set : tlbs_)
             for (Tlb& t : set.write)
-                if (t.tag != Tlb::kEmpty && reinterpret_cast<uint8_t*>(t.tag + t.addend) == host) t.tag = Tlb::kEmpty;
+                if (t.tag != Tlb::kEmpty && reinterpret_cast<uint8_t*>((t.tag << 12) + t.addend) == host) t.tag = Tlb::kEmpty;
     }
     const uint32_t first = phys & 0xFFF, end = first + b->bytes - 1;
     for (uint32_t k = first; k <= end; k = (k | 63) + 1) pg.map->bits[k >> 6] |= map_bits(k, std::min(end, k | 63));
-    Entry& e = table[slot(phys)];
-    if (e.block && e.tag >> 3 == generation) e.block->unlink();  // pushed out of the table, so nobody can find it any more
-    e = Entry{phys, code_tag, b};
+    // The new one gets the first place. What was there moves to the second, and what was there is forgotten
+    Entry *e = &table[slot(phys, code_tag)], *other = &table[slot(phys, code_tag) ^ 1];
+    const auto in_use = [&](const Entry& x) { return x.block && x.tag / GENERATION == code_tag / GENERATION; };
+    if (Entry* same = find_entry(phys, code_tag)) {
+        forget(*same->block);
+        e = same;
+    } else if (in_use(*e)) {
+        if (in_use(*other)) forget(*other->block);
+        *other = *e;
+    }
+    *e = Entry{phys, code_tag, b};
+    if (jit) b->insns[0].fn = count_runs;
     b->next_in_page = pg.blocks;
     b->link_to_this = &pg.blocks;
     if (b->next_in_page) b->next_in_page->link_to_this = &b->next_in_page;
@@ -472,17 +543,44 @@ Block* Cpu::decode_block(uint32_t phys) {
     return b;
 }
 
+// Stands before the first instruction of a block until it is worth compiling.
+void Cpu::count_runs(Cpu& c, const Insn* i) {
+    Block& b = *c.block;
+    if (++b.runs >= c.jit->after && !c.jit->full()) {
+        if (c.jit->compile(b)) { [[clang::musttail]] return i->fn(c, i); }
+    }
+    [[clang::musttail]] return b.first(c, i);
+}
+
+bool Cpu::use_jit(uint32_t after) {
+    flush_code();
+    if (!after) jit.reset();
+    else if (!jit) jit = Jit::create(*this);
+    if (jit) jit->after = after;
+    return jit != nullptr;
+}
+
 const Insn* Cpu::find_block() {
+    if (EMU_UNLIKELY(jit && jit->full())) flush_code();  // no block is running now
     uint32_t la = seg[CS].base + eip;
     if (eip > cs_limit) return enter(decode_block(la));  // gives a block that raises the fault
-    if (code_page != (la & ~0xFFFu)) {
-        code_phys = translate(nullptr, la, false, cpl == 3) & ~0xFFFu;
-        code_page = la & ~0xFFFu;
-        code_host_ = bus_.page(code_phys, false);
+    const uint32_t page = la & ~0xFFFu, key = page | CodePage::VALID | (cpl == 3 ? CodePage::USER : 0);
+    CodePage& known = code_tlb[CodePage::slot(la)];
+    if (known.key != key) {
+        const uint32_t phys = translate(nullptr, la, false, cpl == 3) & ~0xFFFu;
+        if (known.key) {  // compiled code must not know more pages than this table, so that it does the same as the interpreter
+            new_epoch();
+            update_tag();
+        }
+        if (known.last != key || known.phys != phys) known.since = epoch_ * GENERATION;
+        known.key = known.last = key;
+        known.phys = phys;
     }
+    code_page = page;
+    code_phys = known.phys;
     uint32_t phys = code_phys | (la & 0xFFF);
-    const Entry& e = table[slot(phys)];
-    if (e.phys == phys && e.tag == code_tag && uint64_t(eip) + e.block->bytes <= uint64_t(cs_limit) + 1) return enter(e.block);
+    const Entry* const e = find_entry(phys, code_tag);
+    if (e && uint64_t(eip) + e->block->bytes <= uint64_t(cs_limit) + 1) return enter(e->block);
     return enter(decode_block(phys));
 }
 
@@ -550,7 +648,7 @@ void Cpu::exec_one() {
     set_single(true);
     event = 1;  // makes the instruction return here
     const Insn* i = find_block();
-    i->fn(*this, i);
+    start(i, i->fn);
     set_single(stepping_);
 }
 
@@ -601,7 +699,7 @@ uint64_t Cpu::run(int64_t instructions) {
         }
         if (halted) break;
         inhibit = NOTHING;
-        dispatch(*this, nullptr);
+        start(nullptr, dispatch);
     }
     return uint64_t(instructions - budget);
 }

@@ -65,6 +65,9 @@ class SettingsActivity : BaseActivity() {
         line("Speed", SPEEDS.firstOrNull { it.first == image.mips }?.second ?: "${image.mips} million instructions/s") {
             choose("Speed", SPEEDS.map { it.second }, SPEEDS.indexOfFirst { it.first == image.mips }) { change { image.mips = SPEEDS[it].first } }
         }
+        line("Processor", PROCESSOR[if (image.interpret) 1 else 0]) {
+            choose("Processor", PROCESSOR, if (image.interpret) 1 else 0) { change { image.interpret = it == 1 } }
+        }
         line("Start from", BOOT.firstOrNull { it.first == image.boot }?.second ?: image.boot) {
             choose("Start from", BOOT.map { it.second }, BOOT.indexOfFirst { it.first == image.boot }) { change { image.boot = BOOT[it].first } }
         }
@@ -87,6 +90,7 @@ class SettingsActivity : BaseActivity() {
     private companion object {
         val MEMORY = listOf(4, 8, 16, 32, 64, 128, 256, 512, 1024)
         val SPEEDS = listOf(0 to "As fast as this phone can", 5 to "5 million instructions/s, like a 386", 20 to "20 million instructions/s, like a 486", 50 to "50 million instructions/s")
+        val PROCESSOR = listOf("Compiler (fast)", "Interpreter (slow, to compare if something goes wrong)")
         val BOOT = listOf("cda" to "Hard disk, then CD, then floppy", "dca" to "CD, then hard disk", "acd" to "Floppy, then hard disk")
     }
 }

@@ -72,6 +72,7 @@ keys = set(re.findall(r'\b(?:[A-Za-z0-9]{5}-){4}[A-Za-z0-9]{5}\b', (root / 'file
 if len(keys) != 1: sys.exit('there must be exactly one key in files/win98se.txt')
 
 # --- the CDs and the new PC
+if '"paused":false' in ask('status').replace(' ', ''): sys.exit('a PC is running in the app, go back to the list there first')
 shell(f'mkdir -p {files}/check; am start -W -n {app}/.MainActivity')
 have = shell(f'ls {files}/media')
 for file, title in ((root / 'files/Windows 98 Second Edition.iso', 'Windows 98 SE.iso'), (pathlib.Path(sys.argv[2]), 'CPU-Z.iso')):

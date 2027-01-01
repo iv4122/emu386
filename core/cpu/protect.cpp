@@ -20,6 +20,7 @@ void Segment::update() {
     if (!(access & NORMAL) || w.span < 3 || w.span > 0xFFFFFFFF) w = {};  // also if less than nothing is left
     readable = !code || access & READABLE ? w : Window{};
     writable = !code && access & WRITABLE ? w : Window{};
+    flat = writable.low + writable.span != 0xFFFFFFFF ? LIMITED : writable.low ? ABOVE : ALL;
 }
 
 static Segment make_segment(const Descriptor& d, uint16_t sel) {
@@ -57,13 +58,15 @@ void Cpu::load_seg_protected(const Insn* i, int s, uint16_t sel) {
     const uint32_t error = error_of(sel);
     if (!error) {
         if (s == SS) fault(i, EX_GP);
-        return make_null(seg[s], sel);
+        make_null(seg[s], sel);
+        return update_tag();
     }
     Descriptor d;
     if (s == SS) {
         d = stack_descriptor(i, sel, cpl, EX_GP, 0);
         touch(i, d);
-        return set_ss(d, sel);
+        set_ss(d, sel);
+        return update_tag();
     }
     if (!find_descriptor(i, sel, d) || !d.normal()) fault(i, EX_GP, error);
     if (d.code() && !(d.access() & Segment::READABLE)) fault(i, EX_GP, error);
@@ -71,6 +74,27 @@ void Cpu::load_seg_protected(const Insn* i, int s, uint16_t sel) {
     if (!d.present()) fault(i, EX_NP, error);
     touch(i, d);
     seg[s] = make_segment(d, sel);
+    update_tag();
+}
+
+uint32_t Cpu::quick_segment(Cpu& c, uint32_t s, uint32_t sel) {
+    if (!error_of(uint16_t(sel))) {
+        make_null(c.seg[s], uint16_t(sel));
+    } else {
+        const TableReg& t = sel & 4 ? c.ldtr : c.gdtr;
+        const uint32_t off = sel & 0xFFF8, la = t.base + off;
+        if ((sel & 4 && !(c.ldt_sel & 0xFFFC)) || off + 7 > t.limit) return 0;
+        const Tlb& place = c.tlbs_[SYSTEM].read[(la >> 12) & (TlbSet::kSize - 1)];
+        if (!place.has(la, 8)) return 0;
+        Descriptor d;
+        std::memcpy(&d.lo, reinterpret_cast<const void*>(la + place.addend), 4);
+        std::memcpy(&d.hi, reinterpret_cast<const void*>(la + 4 + place.addend), 4);
+        if (!d.normal() || !d.present() || !(d.access() & Segment::ACCESSED) || (d.code() && !(d.access() & Segment::READABLE))) return 0;
+        if (!(d.code() && d.conforming()) && (int(sel & 3) > d.dpl() || c.cpl > d.dpl())) return 0;
+        c.seg[s] = make_segment(d, uint16_t(sel));
+    }
+    c.update_tag();
+    return 1;
 }
 
 // A code segment that a gate or a task state points to: exists and is code. Privilege is up to the caller.
@@ -207,6 +231,7 @@ void Cpu::drop_segments() {
         const bool conforming = (a & (Segment::CODE | Segment::CONFORMING)) == (Segment::CODE | Segment::CONFORMING);
         if (a & Segment::NORMAL && !conforming && (a >> 5 & 3) < cpl) make_null(seg[s], 0);
     }
+    update_tag();
 }
 
 void Cpu::enter_v86_segments(const uint16_t (&sel)[SEG_COUNT]) {
@@ -463,6 +488,7 @@ void Cpu::switch_task(const Insn* i, uint16_t sel, const Descriptor& d, Switch w
             touch(i, t);
             seg[s] = make_segment(t, segs[s]);
         }
+        update_tag();
     }
     if (new_eip > cs_limit) fault(i, EX_GP, external);
     if (trap) {

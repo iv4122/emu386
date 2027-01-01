@@ -35,7 +35,7 @@ object Session {
             if (!resume) new.forgetSession()
             val second = library.find(new.second)
             val now = System.currentTimeMillis()
-            val options = JSONObject().put("folder", new.folder.path).put("mips", new.mips)
+            val options = JSONObject().put("folder", new.folder.path).put("mips", new.mips).put("interpret", if (new.interpret) 1 else 0)
                 .put("time", (now + TimeZone.getDefault().getOffset(now)) / 1000)
                 .put("second", second?.folder?.path ?: "")
                 .put("cd", library.medium(new.cd)?.path ?: "").put("floppy", library.medium(new.floppy)?.path ?: "")

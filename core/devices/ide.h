@@ -21,6 +21,8 @@ public:
     uint32_t io_read(uint16_t port, int size) override;
     void io_write(uint16_t port, uint32_t value, int size) override;
     bool wide(uint16_t port) const override;
+    uint32_t io_read_block(uint16_t port, uint8_t* to, uint32_t count, int size) override;
+    uint32_t io_write_block(uint16_t port, const uint8_t* from, uint32_t count, int size) override;
     void changed(int at) override;
 
 private:
@@ -74,6 +76,7 @@ private:
     bool dma(int n, bool to_memory);
     uint32_t data_read(int n, int size);
     void data_write(int n, uint32_t value, int size);
+    uint8_t* data_block(uint16_t port, bool write, uint32_t& count, int size);
     void map();
     Machine& m_;
     Channel ch_[2];

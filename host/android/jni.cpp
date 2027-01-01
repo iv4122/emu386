@@ -84,6 +84,7 @@ std::string start(const std::string& options, std::vector<uint8_t> bios, std::ve
     c.ram_mb = info.ram_mb;
     c.start_time = int64_t(o.get("time", double(c.start_time)));
     auto machine = std::make_unique<Machine>(std::move(c));
+    if (o.get("interpret", 0.0) != 0) machine->cpu.use_jit(0);
     if (const std::string f = o.get("state", ""); !f.empty() && !machine->load_state(f, error)) return error;
     Runner::Options r;
     r.mips = uint32_t(o.get("mips", 0.0));

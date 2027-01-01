@@ -38,6 +38,10 @@ class PcImage(val folder: File) {
     var mips: Int
         get() = json.optInt("mips", 0)
         set(v) { json.put("mips", v) }
+    /** Without the compiler: slower, same results. For finding out whether the compiler is the reason for a problem. */
+    var interpret: Boolean
+        get() = json.optBoolean("interpret", false)
+        set(v) { json.put("interpret", v) }
 
     val disk get() = File(folder, json.optString("disk", "disk.img"))
     val changes get() = File(folder, "changes.emu")

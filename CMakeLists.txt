@@ -22,7 +22,7 @@ add_library(emucore STATIC
   core/machine/machine.cpp core/machine/state.cpp core/machine/runner.cpp core/machine/library.cpp core/disk/disk.cpp core/util/json.cpp core/util/png.cpp
   core/devices/pic.cpp core/devices/pit.cpp core/devices/dma.cpp core/devices/rtc.cpp core/devices/keyboard.cpp core/devices/fwcfg.cpp
   core/devices/pci.cpp core/devices/ide.cpp core/devices/floppy.cpp core/devices/vga.cpp
-  core/probe_report.cpp core/bench/minicpu.cpp core/bench/corebench.cpp core/jit/jitmem_probe.cpp
+  core/probe_report.cpp core/bench/minicpu.cpp core/bench/corebench.cpp core/jit/jitmem_probe.cpp core/jit/jit.cpp
   core/cpu/cpu.cpp core/cpu/protect.cpp core/cpu/decode.cpp core/cpu/exec.cpp core/cpu/fpu.cpp core/cpu/float80.cpp)
 target_include_directories(emucore PUBLIC core)
 if(EMU_CHECKED)  # the M0 measuring tool takes minutes to compile with checks
@@ -36,10 +36,13 @@ if(ANDROID)
   target_compile_options(emu386 PRIVATE -Wall -Wextra)
   add_executable(emu386-cli EXCLUDE_FROM_ALL host/desktop/emu386.cpp)  # the command-line program, see tools/phone_cli.sh
   target_link_libraries(emu386-cli PRIVATE emucore)
+  add_executable(test_jit EXCLUDE_FROM_ALL tests/test_jit.cpp)
+  target_link_libraries(test_jit PRIVATE emucore)
 else()
   enable_testing()
   find_package(Threads REQUIRED)
   set(RANDOM_PROGRAMS 1500 CACHE STRING "How many random programs test_cpu runs")
+  set(JIT_PROGRAMS 5000 CACHE STRING "How many random programs test_jit runs")
   set(SST386_DIR "$ENV{HOME}/ext/sst386" CACHE PATH "The SingleStepTests/80386 suite, see tools/get_sst386.sh")
   set(SST386_EVERY 1 CACHE STRING "Run every n-th single-step test")
 
@@ -51,6 +54,8 @@ else()
   add_custom_target(pmode ALL DEPENDS pmode.com levels.com)
 
   add_executable(test_m0 tests/test_m0.cpp)
+  add_executable(test_a64 tests/test_a64.cpp)
+  add_executable(test_jit tests/test_jit.cpp)
   add_executable(test_disk tests/test_disk.cpp)
   add_executable(test_cpu tests/test_cpu.cpp)
   add_executable(test_state tests/test_state.cpp)
@@ -58,12 +63,14 @@ else()
   add_executable(run_sst386 tests/sst386/run_sst386.cpp)
   add_executable(run_test386 tests/test386/run_test386.cpp)
   add_executable(test_x87 tests/x87/test_x87.cpp)
-  foreach(t test_m0 test_cpu test_disk test_state test_runner run_sst386 run_test386 test_x87)
+  foreach(t test_m0 test_a64 test_jit test_cpu test_disk test_state test_runner run_sst386 run_test386 test_x87)
     target_link_libraries(${t} PRIVATE emucore Threads::Threads)
     target_compile_options(${t} PRIVATE -Wall -Wextra)
   endforeach()
   add_test(NAME m0 COMMAND test_m0)
   add_test(NAME cpu COMMAND test_cpu pmode.com ${PMODE_DIR}/pmode.txt levels.com ${PMODE_DIR}/levels.txt ${RANDOM_PROGRAMS})
+  add_test(NAME a64 COMMAND bash ${CMAKE_SOURCE_DIR}/tests/a64.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:test_a64>")
+  add_test(NAME jit COMMAND test_jit ${JIT_PROGRAMS})
   add_test(NAME disk COMMAND test_disk)
   set(DOS_TEST all CACHE STRING "all, or quick for slow builds")
   add_test(NAME dos COMMAND bash ${CMAKE_SOURCE_DIR}/tests/dos/boot.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:emu386>" ${DOS_TEST})
@@ -78,6 +85,9 @@ else()
   set(X87_TESTS 20000 CACHE STRING "How often test_x87 tests each instruction")
   add_test(NAME x87 COMMAND test_x87 ${X87_TESTS})
   add_test(NAME sst386 COMMAND run_sst386 ${SST386_DIR} -n ${SST386_EVERY} -v 1)
+  if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")  # every block is compiled at once, so that these test the compiler
+    set_tests_properties(cpu test386 x87 sst386 PROPERTIES ENVIRONMENT EMU386_JIT=1)
+  endif()
 endif()
 
 if(NOT ANDROID)

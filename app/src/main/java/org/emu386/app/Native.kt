@@ -4,7 +4,7 @@ package org.emu386.app
 object Native {
     init { System.loadLibrary("emu386") }
 
-    /** `options` is JSON: folder, second, cd, floppy, state (paths, all but the first optional), time, mips. */
+    /** `options` is JSON: folder, second, cd, floppy, state (paths, all but the first optional), time, mips, interpret (1: without the compiler). */
     external fun start(options: String, bios: ByteArray, vgaBios: ByteArray): String?
     external fun stop()
     external fun pause(on: Boolean)

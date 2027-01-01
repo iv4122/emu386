@@ -471,15 +471,21 @@ std::vector<uint8_t> random_program(std::mt19937& rng, size_t size) {
 }
 
 void guest_program() {
-    const auto r = bench::run_core_rounds(7);
-    CHECK(r.ok);
-    EQUAL(r.instructions, bench::run_rounds(bench::Mode::DecodedCache, 7).instructions);
+    for (const bool flat32 : {false, true}) {
+        for (const bool jit : {false, true}) {
+            const auto r = bench::run_core_rounds(7, {flat32, jit});
+            if (jit && !r.instructions) continue;  // not for this processor
+            CHECK(r.ok);
+            EQUAL(r.instructions, bench::run_rounds(bench::Mode::DecodedCache, 7).instructions);
+        }
+    }
 }
 
 void random_programs(int seeds, int first) {
     // Small memory, because it is compared often. Addresses above it read as FFh, so that path is used as well.
     constexpr uint32_t kRam = 0x30000;
     Machine a(kRam), b(kRam);
+    b.use_jit(0);
     uint64_t total = 0, exceptions = 0, interrupts = 0;
     for (int seed = first; seed < first + seeds; seed++) {
         std::mt19937 rng{uint32_t(seed)};

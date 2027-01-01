@@ -30,8 +30,10 @@ Result run_for(Mode mode, double seconds);
 // The answer the guest program must give, worked out in plain C++.
 uint32_t expected(uint32_t rounds);
 
-// The same program on the real CPU core (core/cpu). It runs as 16-bit code with size prefixes.
-Result run_core_rounds(uint32_t rounds);
-Result run_core_for(double seconds);
+// The same program on the real CPU core (core/cpu): as 16-bit code with size prefixes, or as 32-bit code in flat segments, which is
+// what Windows programs look like. With or without the compiler.
+struct CoreMode { bool flat32 = false, jit = false; };
+Result run_core_rounds(uint32_t rounds, CoreMode mode = {});
+Result run_core_for(double seconds, CoreMode mode = {});
 
 }  // namespace emu::bench
