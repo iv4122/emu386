@@ -53,7 +53,7 @@ template <class T> EMU_INLINE T operand(Cpu& c, const Insn* i, int place) {
 
 // Read-modify-write of memory. `f` returns the new value and may set flags.
 template <class T, class F> EMU_INLINE void modify(Cpu& c, const Insn* i, u32 off, F f) {
-    if (T* p = c.write_ptr<T>(i->seg, off); EMU_LIKELY(p != nullptr)) {
+    if (uint8_t* p = c.write_ptr<T>(i->seg, off); EMU_LIKELY(p != nullptr)) {
         T v;
         std::memcpy(&v, p, sizeof v);
         v = f(v);

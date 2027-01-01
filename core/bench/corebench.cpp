@@ -28,7 +28,8 @@ Result run_core_rounds(uint32_t rounds) {
     std::memcpy(ram + kRounds, &rounds, 4);
     for (int s = 0; s < SEG_COUNT; s++) {
         cpu->load_seg_real(s, 0);
-        cpu->seg[s].rlimit = cpu->seg[s].wlimit = 0xFFFFFFFF;  // "unreal mode": the data lies above 64 KB
+        cpu->seg[s].limit = 0xFFFFFFFF;  // "unreal mode": the data lies above 64 KB
+        cpu->seg[s].update();
     }
     cpu->r[ESP] = kStackTop;
     cpu->eip = kCode;

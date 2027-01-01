@@ -12,7 +12,8 @@ enum : uint32_t { DR6_BD = 1u << 13, DR6_BS = 1u << 14 };
 }
 
 Cpu::Cpu(Bus& bus, Model m) : model(m), bus_(bus), pages_((bus.ram().size() + 4095) / 4096) {
-    tlb = &tlbs_[0];
+    tlb = &tlbs_[SYSTEM];
+    for (Tlb* side : {tlbs_[EMPTY].read, tlbs_[EMPTY].write}) std::fill_n(side, TlbSet::kSize, Tlb{Tlb::kEmpty, 0});
     flush_tlb();
     reset();
 }
@@ -55,7 +56,10 @@ void Cpu::state(StateIo& s) {
     s(gdtr.limit, idtr.limit, ldtr.limit, tss.limit, ldt_sel, tss_sel, tr);
     for (Segment& g : seg) {
         s.wide(g.base);
-        s(g.limit, g.sel, g.access, g.rlimit, g.wlimit);
+        s(g.limit, g.sel, g.access);
+        uint64_t unused[2];
+        if (s.loading && s.version < 3) s(unused);
+        if (s.loading) g.update();
     }
     s(eflags, f.res, f.cv, f.cin, f.ex, sp_mask, cs_limit, model, cpl, big, halted, shutdown, inhibit, irq_line);
     s.check(cpl < 4 && inhibit <= TRAPS);
@@ -73,9 +77,9 @@ void Cpu::state(StateIo& s) {
 }
 
 void Cpu::flush_tlb() {
-    for (TlbSet& set : tlbs_) {
-        for (Tlb& t : set.read) t = {Tlb::kEmpty, 0};
-        for (Tlb& t : set.write) t = {Tlb::kEmpty, 0};
+    for (TlbSet* set : {&tlbs_[SYSTEM], &tlbs_[USER]}) {
+        for (Tlb& t : set->read) t = {Tlb::kEmpty, 0};
+        for (Tlb& t : set->write) t = {Tlb::kEmpty, 0};
     }
     std::memset(large_, 0, sizeof large_);
     code_page = 1;
@@ -104,10 +108,11 @@ void Cpu::flush_code() {
 }
 
 void Cpu::set_eflags(uint32_t value, uint32_t mask) {
-    uint32_t v = (get_eflags() & ~mask) | (value & mask);
+    const uint32_t old = eflags, v = (get_eflags() & ~mask) | (value & mask);
     f.set(v);
     eflags = (v & ~F_ARITH) | 2;
     if (!watching_) eflags &= ~F_RF;  // it only matters to breakpoints
+    if ((old ^ eflags) & F_AC) update_mode();
     if (eflags & F_TF || (irq_line && eflags & F_IF)) event = 1;
 }
 
@@ -125,7 +130,7 @@ uint32_t Cpu::signature() const { return model == Model::I386 ? 0x0308 : model =
 
 void Cpu::update_mode() {
     prot = cr0 & CR0_PE && !v86();
-    TlbSet* const wanted = &tlbs_[cpl == 3];
+    TlbSet* const wanted = &tlbs_[cpl != 3 ? SYSTEM : cr0 & CR0_AM && eflags & F_AC ? EMPTY : USER];
     if (tlb != wanted) code_page = 1;  // the page of the running code may not be allowed any more
     tlb = wanted;
     update_tag();
@@ -230,27 +235,28 @@ void Cpu::write_place(const Insn* i, const Place& p, uint32_t v, uint32_t size) 
 
 // Remembers a translation. For writes only after a page walk for writing, so that the dirty bit is set.
 void Cpu::fill(Tlb (&set)[TlbSet::kSize], uint32_t la, uint32_t phys, bool write) {
-    if (watching_ || (write && (log_writes || (phys >> 12 < pages_.size() && pages_[phys >> 12].map)))) return;
+    if (watching_ || &set == &tlbs_[EMPTY].read || &set == &tlbs_[EMPTY].write) return;
+    if (write && (log_writes || (phys >> 12 < pages_.size() && pages_[phys >> 12].map))) return;
     if (uint8_t* p = bus_.page(phys & ~0xFFFu, write))
         set[(la >> 12) & (TlbSet::kSize - 1)] = {la & ~0xFFFu, reinterpret_cast<uintptr_t>(p) - (la & ~0xFFFu)};
 }
 
 uint32_t Cpu::read_linear(const Insn* i, uint32_t la, uint32_t size) {
-    const Tlb& t = tlbs_[0].read[(la >> 12) & (TlbSet::kSize - 1)];
-    if (EMU_LIKELY(t.tag == (la & (0xFFFFF000u | (size - 1))))) {
+    const Tlb& t = tlbs_[SYSTEM].read[(la >> 12) & (TlbSet::kSize - 1)];
+    if (EMU_LIKELY(t.has(la, size))) {
         uint32_t v = 0;
         std::memcpy(&v, reinterpret_cast<const void*>(la + t.addend), size);
         return v;
     }
     const Place p = locate(i, la, size, false, false);
-    fill(tlbs_[0].read, la, p.first, false);
+    fill(tlbs_[SYSTEM].read, la, p.first, false);
     return read_place(p, size);
 }
 
 void Cpu::write_linear(const Insn* i, uint32_t la, uint32_t v, uint32_t size, bool user) {
-    Tlb (&set)[TlbSet::kSize] = tlbs_[user].write;
+    Tlb (&set)[TlbSet::kSize] = tlbs_[user ? USER : SYSTEM].write;
     const Tlb& t = set[(la >> 12) & (TlbSet::kSize - 1)];
-    if (EMU_LIKELY(t.tag == (la & (0xFFFFF000u | (size - 1))))) {
+    if (EMU_LIKELY(t.has(la, size))) {
         std::memcpy(reinterpret_cast<void*>(la + t.addend), &v, size);
         return;
     }
@@ -262,10 +268,11 @@ void Cpu::write_linear(const Insn* i, uint32_t la, uint32_t v, uint32_t size, bo
 // --- memory as instructions see it, slow path
 
 bool Cpu::allowed(const Segment& sg, uint32_t off, uint32_t size, bool write) {
-    const int64_t last = int64_t(off) + size - 1;
-    if (last <= (write ? sg.wlimit : sg.rlimit)) return true;
-    if ((sg.access & (Segment::CODE | Segment::DOWN)) != Segment::DOWN || !(sg.access & Segment::NORMAL) || (write && !(sg.access & Segment::WRITABLE))) return false;
-    return off > sg.limit && last <= (sg.access & Segment::BIG ? 0xFFFFFFFFll : 0xFFFFll);
+    const uint64_t last = uint64_t(off) + size - 1;
+    const bool code = sg.access & Segment::CODE;
+    if (!(sg.access & Segment::NORMAL) || (write ? code || !(sg.access & Segment::WRITABLE) : code && !(sg.access & Segment::READABLE))) return false;
+    if (code || !(sg.access & Segment::DOWN)) return last <= sg.limit;
+    return off > sg.limit && last <= (sg.access & Segment::BIG ? 0xFFFFFFFF : 0xFFFF);
 }
 
 Cpu::Place Cpu::operand(const Insn* i, int s, uint32_t off, uint32_t size, bool write) {

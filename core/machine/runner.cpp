@@ -6,8 +6,8 @@
 namespace emu {
 namespace {
 constexpr uint64_t kSlice = 4 * kMillisecond;        // guest time between two looks at tasks and the picture
-constexpr uint64_t kMostBehind = 60 * kMillisecond;  // more than this is not made up for
-constexpr uint64_t kTuneEvery = 200 * kMillisecond;
+constexpr uint64_t kMostBehind = 200 * kMillisecond; // more than this is not made up for
+constexpr uint64_t kTuneEvery = 100 * kMillisecond;
 constexpr auto kFlushEvery = std::chrono::seconds(3);
 constexpr uint32_t kSlowest = 5, kFastest = 2000;
 uint64_t ns(std::chrono::steady_clock::duration d) { return uint64_t(std::chrono::nanoseconds(d).count()); }
@@ -93,14 +93,15 @@ void Runner::publish() {
     picture_number_++;
 }
 
-// Chooses the guest speed from what was possible in the last moments, with some reserve so that the time is kept.
+// Chooses the guest speed from what was possible in the last moments. Almost no reserve: if the thread often sleeps while
+// the guest has work to do, Android lowers the clock of the core, and then even less is possible. A speed that is a bit too
+// high only makes the guest's clock lose some milliseconds, and it makes up for them as soon as the guest is idle.
 void Runner::tune(uint64_t guest_ns, uint64_t host_ns, uint64_t instructions) {
     const uint32_t speed = machine_->clock.speed();
     const double busy = double(instructions) * 1000 / (double(guest_ns) * speed);  // 1 = the guest was never idle
     if (!options_.mips && busy > 0.3 && host_ns) {
-        const double possible = double(instructions) * 1000 / double(host_ns) * 0.85;
-        const double next = possible < speed ? possible : speed + (possible - speed) * 0.25;
-        machine_->clock.set_speed(std::clamp(uint32_t(next), kSlowest, kFastest));
+        const double possible = double(instructions) * 1000 / double(host_ns) * 0.97;
+        machine_->clock.set_speed(std::clamp(uint32_t((speed + possible) / 2 + 0.5), kSlowest, kFastest));
     }
     std::lock_guard lock(status_mutex_);
     status_.mips = machine_->clock.speed();

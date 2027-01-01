@@ -50,6 +50,12 @@ enum Vector : uint8_t {
 // I386: 386DX without coprocessor. I486: 486SX, also without. Pentium: 200 MHz without MMX, coprocessor included.
 enum class Model : uint8_t { I386, I486, Pentium };
 
+// The offsets a program may use in a segment, for the quick check before every access. Made for 1, 2 and 4 bytes.
+struct Window {
+    uint64_t low = 1ull << 40, span = 3;  // first offset, and distance to the last one: 3 or more. Like this, nothing fits
+    bool has(uint32_t off, uint32_t size) const { return uint64_t(off) - low <= span - (size - 1); }
+};
+
 struct Segment {
     // Bits of `access`, taken from a segment descriptor
     enum : uint16_t { ACCESSED = 1, WRITABLE = 2, READABLE = 2, DOWN = 4, CONFORMING = 4, CODE = 8, NORMAL = 0x10, PRESENT = 0x80, BIG = 0x4000, PAGES = 0x8000 };
@@ -57,10 +63,8 @@ struct Segment {
     uint32_t limit = 0xFFFF;
     uint16_t sel = 0;
     uint16_t access = PRESENT | NORMAL | WRITABLE | ACCESSED;
-    // Highest offset that may be read/written, -1 if none. 64-bit, so the check cannot overflow.
-    // Also -1 for segments that grow down: those are left to the slow path.
-    int64_t rlimit = 0xFFFF, wlimit = 0xFFFF;
-    void update();
+    Window readable{0, 0xFFFF}, writable{0, 0xFFFF};
+    void update();  // sets these two, after a change of limit or access
 };
 struct TableReg { uint32_t base = 0; uint32_t limit = 0; };
 struct Descriptor {
@@ -139,10 +143,12 @@ struct Block {
 };
 
 struct Tlb {
-    // Linear page. The low bits of an address are compared too, so unaligned accesses take the slow path.
-    uint32_t tag;
+    uint32_t tag;      // linear page
     uintptr_t addend;  // host address = linear address + addend
-    static constexpr uint32_t kEmpty = 0x800;  // cannot match: only bits 0-1 and 12-31 of an address are compared
+    static constexpr uint32_t kEmpty = 0x800;  // no page has this number
+    // The entry is chosen by the first byte, and the page of the last byte is compared: an access that goes on in the next
+    // page never fits. All others do, also unaligned ones, which Windows programs use all the time.
+    bool has(uint32_t la, uint32_t size) const { return tag == ((la + size - 1) & 0xFFFFF000u); }
 };
 
 struct TlbSet { static constexpr uint32_t kSize = 256; Tlb read[kSize], write[kSize]; };
@@ -159,7 +165,7 @@ struct Cpu {
     uint32_t code_page = 1, code_phys = 0;  // linear and physical address of the current code page
     uint32_t code_tag = 0;
     Block* block = nullptr;
-    TlbSet* tlb = nullptr;               // the one for the current privilege
+    TlbSet* tlb = nullptr;               // the one for the current privilege, or the one that stays empty
     Segment seg[SEG_COUNT];
     uint32_t cs_limit = 0xFFFF;
     uint32_t cr0 = CR0_ET, cr2 = 0, cr3 = 0, cr4 = 0;
@@ -244,10 +250,10 @@ struct Cpu {
     // --- memory. `i` is the running instruction; it is needed to report faults
     template <class T> EMU_INLINE T read(const Insn* i, int s, uint32_t off) {
         const Segment& sg = seg[s];
-        if (EMU_LIKELY(int64_t(off) + int64_t(sizeof(T) - 1) <= sg.rlimit)) {
+        if (EMU_LIKELY(sg.readable.has(off, sizeof(T)))) {
             uint32_t la = sg.base + off;
             const Tlb& t = tlb->read[(la >> 12) & (TlbSet::kSize - 1)];
-            if (EMU_LIKELY(t.tag == (la & (0xFFFFF000u | (sizeof(T) - 1))))) {
+            if (EMU_LIKELY(t.has(la, sizeof(T)))) {
                 T v;
                 std::memcpy(&v, reinterpret_cast<const void*>(la + t.addend), sizeof v);
                 return v;
@@ -256,16 +262,16 @@ struct Cpu {
         return T(read_slow(i, s, off, sizeof(T)));
     }
     template <class T> EMU_INLINE void write(const Insn* i, int s, uint32_t off, T v) {
-        if (T* p = write_ptr<T>(s, off); EMU_LIKELY(p != nullptr)) std::memcpy(p, &v, sizeof v);
+        if (uint8_t* p = write_ptr<T>(s, off); EMU_LIKELY(p != nullptr)) std::memcpy(p, &v, sizeof v);
         else write_slow(i, s, off, v, sizeof(T));
     }
-    // Direct pointer for read-modify-write, or null if the slow way is needed.
-    template <class T> EMU_INLINE T* write_ptr(int s, uint32_t off) {
+    // Direct pointer for read-modify-write, or null if the slow way is needed. It may be unaligned.
+    template <class T> EMU_INLINE uint8_t* write_ptr(int s, uint32_t off) {
         const Segment& sg = seg[s];
-        if (EMU_LIKELY(int64_t(off) + int64_t(sizeof(T) - 1) <= sg.wlimit)) {
+        if (EMU_LIKELY(sg.writable.has(off, sizeof(T)))) {
             uint32_t la = sg.base + off;
             const Tlb& t = tlb->write[(la >> 12) & (TlbSet::kSize - 1)];
-            if (EMU_LIKELY(t.tag == (la & (0xFFFFF000u | (sizeof(T) - 1))))) return reinterpret_cast<T*>(la + t.addend);
+            if (EMU_LIKELY(t.has(la, sizeof(T)))) return reinterpret_cast<uint8_t*>(la + t.addend);
         }
         return nullptr;
     }
@@ -313,7 +319,10 @@ struct Cpu {
     std::vector<uint32_t> write_log;
 
 private:
-    TlbSet tlbs_[2];                         // for levels 0 to 2, and for level 3
+    // For levels 0 to 2, and for level 3. The third one is always empty: it is in use while programs have asked for
+    // alignment checks, so that every access takes the slow path, which does them.
+    enum { SYSTEM, USER, EMPTY };
+    TlbSet tlbs_[3];
     const uint8_t* code_host_ = nullptr;     // memory of the current code page, if it is not a device
     uint32_t large_[32] = {};                // 4 MB areas whose pages came from one large page since the last flush
     Bus& bus_;

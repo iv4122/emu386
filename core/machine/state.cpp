@@ -65,7 +65,7 @@ void text(StateIo& s, std::string& t) { s.list(t); }
 // Every device, with the version of its section. A device that gets new fields increases its version and looks at
 // StateIo::version when it reads an older one.
 template <class F> void Machine::sections(F&& each) {
-    each("CPU ", 2, [this](StateIo& s) { cpu.state(s); });
+    each("CPU ", 3, [this](StateIo& s) { cpu.state(s); });
     each("CLCK", 1, [this](StateIo& s) { clock.state(s); });
     each("PC  ", 1, [this](StateIo& s) { s(misc.port92, misc.post, a20_, reset_wanted_, resets_); });
     each("PIC ", 1, [this](StateIo& s) { pic.state(s); });

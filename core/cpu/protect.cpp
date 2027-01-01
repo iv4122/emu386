@@ -14,11 +14,12 @@ bool free_task(const Descriptor& d) { return !d.normal() && (d.system_type() == 
 
 void Segment::update() {
     const bool code = access & CODE;
-    if (!(access & NORMAL) || (!code && access & DOWN)) rlimit = wlimit = -1;
-    else {
-        rlimit = !code || access & READABLE ? int64_t(limit) : -1;
-        wlimit = !code && access & WRITABLE ? int64_t(limit) : -1;
-    }
+    Window w{0, limit};
+    // A segment that grows down has everything above its limit. Windows 98 gives one to every 32-bit program.
+    if (!code && access & DOWN) w = {uint64_t(limit) + 1, (access & BIG ? 0xFFFFFFFFull : 0xFFFFull) - limit - 1};
+    if (!(access & NORMAL) || w.span < 3 || w.span > 0xFFFFFFFF) w = {};  // also if less than nothing is left
+    readable = !code || access & READABLE ? w : Window{};
+    writable = !code && access & WRITABLE ? w : Window{};
 }
 
 static Segment make_segment(const Descriptor& d, uint16_t sel) {

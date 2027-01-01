@@ -39,6 +39,7 @@ Options:
   --changes FILE    where changes to a plain .img file are kept (default: thrown away)
   --firmware DIR    folder with bios.bin and vgabios.bin
   --bios-log        show the messages of the BIOS
+  --now             with --commands: the PC's clock starts with the present time, not always with the same one
   --commands        read commands from the standard input instead of showing the screen. "help" lists them
 )";
 
@@ -367,12 +368,13 @@ int main(int argc, char** argv) {
     MachineConfig config;
     std::map<std::string, std::string> options;
     std::string image, firmware = "firmware";
-    bool temporary = false, bios_log = false, commands = false;
+    bool temporary = false, bios_log = false, commands = false, present = false;
     for (size_t n = 0; n < args.size(); n++) {
         const std::string& a = args[n];
         if (a == "--temporary") temporary = true;
         else if (a == "--bios-log") bios_log = true;
         else if (a == "--commands") commands = true;
+        else if (a == "--now") present = true;
         else if (a.rfind("--", 0) == 0) {
             static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--changes", "--firmware", "--state"};
             bool known = false;
@@ -410,7 +412,7 @@ int main(int argc, char** argv) {
     if (!options["firmware"].empty()) firmware = options["firmware"];
     if (!read_file(firmware + "/bios.bin", config.bios) || !read_file(firmware + "/vgabios.bin", config.vga_bios)) return fail("no bios.bin and vgabios.bin in " + firmware);
     if (bios_log) config.bios_log = [](char c) { std::fputc(c, stderr); };
-    if (!commands) {  // a person is using it, so show the real time
+    if (!commands || present) {  // a person is using it, so show the real time
         const time_t now = time(nullptr);
         tm local{};
         localtime_r(&now, &local);

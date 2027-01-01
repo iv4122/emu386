@@ -1,5 +1,6 @@
 // Tests of how the CPU runs code: decoded blocks, self-modifying code, interrupts, tracing.
 // What single instructions do is checked by tests/sst386.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -322,6 +323,85 @@ void models() {
     }
 }
 
+// The quick check of offsets must never allow more than the exact rule, and it must not miss the usual cases.
+void segments() {
+    std::mt19937 random(3);
+    auto edge = [&] { const uint32_t near[] = {0, 0xFFF, 0x1000, 0xFFFF, 0x10000, 0xFFFFF, 0xFFFFFFFF}; return near[random() % 7] + random() % 9 - 4; };
+    int wrong = 0, quick = 0;
+    for (int n = 0; n < 3000000; n++) {
+        Segment s;
+        s.limit = edge();
+        s.access = uint16_t((random() & 0x40FF) | (random() % 8 ? Segment::NORMAL : 0));
+        s.update();
+        const uint32_t off = random() % 2 ? edge() : s.limit + random() % 9 - 4, size = 1u << random() % 3;
+        const bool code = s.access & Segment::CODE, down = !code && s.access & Segment::DOWN;
+        const uint64_t last = uint64_t(off) + size - 1;
+        const bool inside = s.access & Segment::NORMAL && (down ? off > s.limit && last <= (s.access & Segment::BIG ? 0xFFFFFFFFu : 0xFFFFu) : last <= s.limit);
+        const bool read = inside && (!code || s.access & Segment::READABLE), write = inside && !code && s.access & Segment::WRITABLE;
+        wrong += (s.readable.has(off, size) && !read) + (s.writable.has(off, size) && !write);
+        quick += s.readable.has(off, size);
+        if (s.limit >= 3 && s.limit < 0xFFF0) wrong += s.readable.has(off, size) != read || s.writable.has(off, size) != write;
+    }
+    EQUAL(wrong, 0);
+    CHECK(quick > 500000);
+}
+
+// Random reads and writes at any address, also unaligned ones and ones that go on in the next page, compared with a plain
+// array. Neighbouring pages lie far apart in physical memory, and there are more of them than the TLB has entries.
+void memory() {
+    constexpr uint32_t kBase = 0x400000, kPages = 600, kFirst = 0x400;  // linear address, number, first physical page
+    Machine m(8u << 20, Model::Pentium);
+    std::mt19937 random(7);
+    std::vector<uint32_t> place(kPages);
+    for (uint32_t n = 0; n < kPages; n++) place[n] = kFirst + n;
+    std::shuffle(place.begin(), place.end(), random);
+    std::vector<uint8_t> want(kPages * 4096);
+    auto entry = [&](uint32_t at, uint32_t v) { std::memcpy(&m.ram()[at], &v, 4); };
+    entry(0x1000 + (kBase >> 22) * 4, 0x2007);  // one page table, everything present, writable, for all levels
+    for (uint32_t n = 0; n < kPages; n++) {
+        entry(0x2000 + n * 4, place[n] << 12 | 7);
+        for (uint32_t k = 0; k < 4096; k++) m.ram()[(place[n] << 12) + k] = want[n * 4096 + k] = uint8_t(random());
+    }
+    m.cr3 = 0x1000;
+    m.set_cr0(nullptr, CR0_PE | CR0_PG | CR0_AM);
+    m.seg[DS].base = kBase;
+    m.seg[DS].limit = ~0u;
+    m.seg[DS].access |= Segment::BIG;
+    m.seg[DS].update();
+    auto check = [&](auto type, uint32_t at) {
+        using T = decltype(type);
+        T v = T(random()), now;
+        std::memcpy(&now, &want[at], sizeof now);
+        if (random() % 3) return m.read<T>(nullptr, DS, at) == now;
+        m.write<T>(nullptr, DS, at, v);
+        std::memcpy(&want[at], &v, sizeof v);
+        return m.read<T>(nullptr, DS, at) == v;
+    };
+    int wrong = 0;
+    for (int n = 0; n < 2000000; n++) {
+        const uint32_t page = random() % 3 ? random() % 4 * 256 % kPages + random() % 2 : random() % (kPages - 1);  // often ones that share an entry
+        const uint32_t at = page * 4096 + (random() % 2 ? 4092 + random() % 8 : random() % 4096);
+        if (n % 1000 == 0) { m.cpl = n % 2000 ? 3 : 0; m.update_mode(); }
+        if (n % 50000 == 0) m.flush_tlb();
+        wrong += !(n % 3 == 0 ? check(uint8_t(), at) : n % 3 == 1 ? check(uint16_t(), at) : check(uint32_t(), at));
+    }
+    EQUAL(wrong, 0);
+    for (uint32_t n = 0; n < kPages; n++) wrong += std::memcmp(&m.ram()[place[n] << 12], &want[n * 4096], 4096) != 0;
+    EQUAL(wrong, 0);
+    // While a program has asked for alignment checks, nothing may be remembered: only the slow path does them.
+    m.cpl = 3;
+    m.update_mode();
+    m.set_eflags(F_AC, F_AC);
+    for (uint32_t n = 0; n < kPages; n++) { m.read<uint32_t>(nullptr, DS, n * 4096); m.write<uint32_t>(nullptr, DS, n * 4096, 0); }
+    for (const Tlb* side : {m.tlb->read, m.tlb->write})
+        for (uint32_t n = 0; n < TlbSet::kSize; n++) wrong += side[n].tag != Tlb::kEmpty;
+    EQUAL(wrong, 0);
+    m.set_eflags(0, F_AC);
+    m.read<uint32_t>(nullptr, DS, 0);
+    CHECK(m.tlb->read[kBase >> 12 & (TlbSet::kSize - 1)].has(kBase + 1, 4));
+    CHECK(!m.tlb->read[kBase >> 12 & (TlbSet::kSize - 1)].has(kBase + 4093, 4));
+}
+
 // tests/pmode/*.asm print the results of protected-mode cases. The expected text comes from Bochs.
 bool show_output = false;
 void protected_mode(const std::string& program, const std::string& expected) {
@@ -465,6 +545,8 @@ int main(int argc, char** argv) {
     verbose = argc > 6;
     directed();
     models();
+    segments();
+    memory();
     protected_mode(argv[1], argv[2]);
     protected_mode(argv[3], argv[4]);
     guest_program();
