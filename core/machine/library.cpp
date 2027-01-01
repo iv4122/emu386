@@ -23,12 +23,11 @@ bool load_image(const std::string& folder, ImageInfo& out, std::string& error) {
     out.folder = folder;
     out.name = j.get("name", folder);
     out.system = j.get("system", "");
-    out.profile = j.get("profile", out.profile);
     out.disk = j.get("disk", out.disk);
     out.boot = j.get("boot", out.boot);
     const double ram = j.get("ram_mb", 64.0);
-    const std::string video = j.get("video", "vga"), sound = j.get("sound", "none"), network = j.get("network", "none"), usb = j.get("usb", "none");
-    if (out.profile != "win98") { error = path + ": this version only has the machine profile win98"; return false; }
+    const std::string profile = j.get("profile", "win98"), video = j.get("video", "vga"), sound = j.get("sound", "none"), network = j.get("network", "none"), usb = j.get("usb", "none");
+    if (!find_card(kProfiles, profile, out.profile)) { error = path + ": unknown machine profile " + profile; return false; }
     if (!(ram >= 2 && ram <= 1024)) { error = path + ": ram_mb must be 2 to 1024"; return false; }
     if (out.disk.empty() || out.disk.find('/') != std::string::npos) { error = path + ": disk must be a file in the same folder"; return false; }
     if (!find_card(kVideoCards, video, out.video)) { error = path + ": unknown graphics card " + video; return false; }
@@ -40,7 +39,7 @@ bool load_image(const std::string& folder, ImageInfo& out, std::string& error) {
 }
 
 bool save_image(const ImageInfo& i, std::string& error) {
-    const std::string text = "{\n  \"name\": " + json_quote(i.name) + ",\n  \"system\": " + json_quote(i.system) + ",\n  \"profile\": " + json_quote(i.profile) +
+    const std::string text = "{\n  \"name\": " + json_quote(i.name) + ",\n  \"system\": " + json_quote(i.system) + ",\n  \"profile\": " + json_quote(card_name(kProfiles, i.profile)) +
                              ",\n  \"disk\": " + json_quote(i.disk) + ",\n  \"boot\": " + json_quote(i.boot) + ",\n  \"ram_mb\": " + std::to_string(i.ram_mb) +
                              ",\n  \"video\": \"" + card_name(kVideoCards, i.video) + "\",\n  \"sound\": \"" + card_name(kSoundCards, i.sound) + "\",\n  \"network\": \"" + card_name(kNetworkCards, i.network) + "\",\n  \"usb\": \"" + card_name(kUsbControllers, i.usb) + "\"\n}\n";
     if (write_file(i.folder + "/machine.json", text.data(), text.size())) return true;

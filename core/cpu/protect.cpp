@@ -302,6 +302,25 @@ void Cpu::far_return(const Insn* i, uint32_t size, uint32_t extra, bool interrup
     if (interrupt) set_eflags(flags, mask);
 }
 
+// --- quick system calls
+
+// Both use flat segments that are not read from the table.
+void Cpu::system_enter(const Insn* i) {
+    const uint32_t cs = uint32_t(msr_value(0x174)) & 0xFFFC;
+    if (!(cr0 & CR0_PE) || !cs) fault(i, EX_GP);
+    set_eflags(0, F_VM | F_IF | F_RF);
+    set_ss({0xFFFF, 0xCF9300}, uint16_t(cs + 8));
+    set_cs({0xFFFF, 0xCF9B00}, uint16_t(cs), 0, uint32_t(msr_value(0x176)));
+    r[ESP] = uint32_t(msr_value(0x175));
+}
+void Cpu::system_exit(const Insn* i) {
+    const uint32_t cs = uint32_t(msr_value(0x174)) & 0xFFFC;
+    if (!(cr0 & CR0_PE) || cpl || !cs) fault(i, EX_GP);
+    set_ss({0xFFFF, 0xCFF300}, uint16_t((cs + 24) | 3));
+    set_cs({0xFFFF, 0xCFFB00}, uint16_t(cs + 16), 3, r[EDX]);
+    r[ESP] = r[ECX];
+}
+
 // --- interrupts
 
 void Cpu::interrupt_protected(int vector, uint32_t return_eip, const Insn* i, int64_t error, bool is_fault) {
@@ -437,8 +456,7 @@ void Cpu::switch_task(const Insn* i, uint16_t sel, const Descriptor& d, Switch w
     cr0 |= CR0_TS;
     set_dr7(dr[7] & ~0x155u);  // breakpoints of the old task
     if (cr0 & CR0_PG) {
-        cr3 = new_cr3;
-        flush_tlb();
+        set_cr3(i, new_cr3);
     }
     for (int n = 0; n < 8; n++) r[n] = regs[n];
     eip = new_eip;

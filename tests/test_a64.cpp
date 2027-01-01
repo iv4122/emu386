@@ -38,6 +38,7 @@ int main() {
     T(lsl_i(X7, X8, 24), "lsl w7, w8, #24");         T(lsl_i(X7, X8, 31), "lsl w7, w8, #31");         T(lsr_i(X5, X5, 31), "lsr w5, w5, #31");
     T(asr_i(X22, X20, 31), "asr w22, w20, #31");     T(lsrx_i(X3, X1, 32), "lsr x3, x1, #32");       T(ror_i(X3, X4, 7), "ror w3, w4, #7");
     T(lsl(X20, X20, X21), "lsl w20, w20, w21");      T(lsr(X20, X20, X21), "lsr w20, w20, w21");      T(asr(X20, X20, X21), "asr w20, w20, w21");
+    T(rbit(X20, X21), "rbit w20, w21");              T(clz(X4, X5), "clz w4, w5");
     T(rev(X20, X21), "rev w20, w21");                T(csel(X1, X2, X3, LT), "csel w1, w2, w3, lt");  T(msr_nzcv(X4), "msr nzcv, x4");  T(mrs_nzcv(X5), "mrs x5, nzcv");  T(extr(X1, X2, X23, 7), "extr w1, w2, w23, #7");
     T(br(X16), "br x16");                            T(blr(X2), "blr x2");                            T(ret(), "ret");
     T(ldp(X20, X21, X19, 8), "ldp w20, w21, [x19, #8]"); T(stp(X2, X4, X19, 80), "stp w2, w4, [x19, #80]");

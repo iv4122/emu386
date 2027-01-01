@@ -70,6 +70,7 @@ void Pci::reset() {
     address_ = 0;
     reset_control_ = 0;
     std::memset(lines_, 0, sizeof lines_);
+    system_irq_ = false;
     host_.reset();
     isa_.reset();
     route();
@@ -82,7 +83,7 @@ void Pci::set_irq(int slot, int pin, bool level) {
 }
 
 void Pci::route() {
-    uint16_t wanted = 0;
+    uint16_t wanted = system_irq_ ? 1 << 9 : 0;
     for (int n = 0; n < 4; n++)
         if (const uint8_t to = isa_.reg[0x60 + n]; lines_[n] && to < 16) wanted |= uint16_t(1 << to);
     for (int irq = 0; irq < 16; irq++)

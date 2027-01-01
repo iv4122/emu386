@@ -19,7 +19,32 @@ segment limit|jit/jit|        if (last) a.subx_i(X3, X3, uint32_t(last));|
 DIV keeps flags|jit/jit|case Kind::MULDIV: case Kind::IN:|case Kind::IN:
 flags of SBB|jit/jit|X8, op == ADC ? pending::ADC : pending::SBB|X8, op == ADC ? pending::ADC : pending::ADC
 stop the clock|jit/jit|    a.subx_i(BUDGET, BUDGET, uint32_t(n_));|    a.subx_i(BUDGET, BUDGET, uint32_t(n_ > 9 ? 9 : n_));
-other address in jump table|jit/jit|    a.cbnzx(X4, search_);|
+other address in jump table|jit/jit|    a.cbnzx(X4, search);|
+return outside of the segment|jit/jit|                a.b(LO, failed);\n|
+jump outside of the segment|jit/jit|    if (b_.tag & Cpu::FULL_CODE) return;\n    a.ldr(2, X1, CPU, AT(cs_limit));|    return;\n    a.ldr(2, X1, CPU, AT(cs_limit));
+segment that grows down|jit/jit|        a.tbnz(X1, 63, failed);\n    };|    };
+bit outside of the operand|jit/jit|            a.add(X0, off, X1, size);|            a.add(X0, off, ZR, size);
+bt changes overflow|jit/jit|        a.eor(X6, X6, X6, LSL, 1);                   // the|        // the
+bsf of 0|jit/jit|    a.csel(X8, X8, guest(i.reg / 4), NE);|
+bsf changes parity|jit/jit|    a.eor(X7, X7, X5);\n|
+cmov parity|jit/jit|if (parity) a.cmp_i(X4, 0);|if (parity) a.cmp_i(X4, 1);
+cmpxchg sizes|jit/jit|if (size < 2) a.ands_i(ZR, X6, (1u << (8 << size)) - 1); else a.cmp_i(X6, 0);|a.cmp_i(X6, 0);
+cmpxchg with eax|jit/jit|    if (memory \|\| i.rm != EAX * 4) put|    put
+xadd with itself|jit/jit|        if (memory \|\| i.rm != i.reg) put|        put
+pop to an address with esp|jit/jit|to.disp += 1u << op.size;|;
+sahf changes overflow|jit/jit|            a.eor(X6, X7, X6, LSR, 31);|            a.mov(X6, X7);
+shrd by cl carry|jit/jit|if (right) a.sub_i(X5, X6, 1);|if (right) a.mov(X5, X6);
+idiv overflow|jit/jit|        a.cbnzx(X7, in.slow);                // does|        // does
+x87 function says no|jit/jit|    a.cbnz(X0, in.slow);\n    if (in.kills)|    if (in.kills)
+x87 access before the check|jit/jit|        help(k, j_.at_.ready[write]);|        
+x87 store with an exception|jit/jit|            a.and_i(X3, X3, Fpu::EXCEPTIONS);\n            a.orr(X1, X1, X3);|
+x87 loses flags|jit/jit|        if (flags) a.msr_nzcv(X5);|
+x87 at the end of 64 KB|jit/jit|            a.tbnz(X1, 16, in.near);|
+fcomi|jit/jit|    if (in.kills) { kind(0); nzcv_again(in); }|    if (in.kills) nzcv_again(in);
+fnstsw without coprocessor|jit/jit|            a.and_i(X0, X0, CR0_EM \| CR0_TS);\n            a.cbnz(X0, in.slow);|
+fnstsw top|jit/jit|            a.orr(X4, X4, X5, LSL, 11);|
+x87 push on a full stack|cpu/fpu_fast|if (!op.room() \|\| !Op::load<From>(at, v)) return 1;|if (!Op::load<From>(at, v)) return 1;
+x87 address of the operand|cpu/fpu_fast|        f.data_at = la - s.base;|        f.data_at = la;
 old jump although the page moved|jit/jit|    a.cmp(X6, X16);\n    a.b(LO, look);|
 old jump of another situation|jit/jit|    a.cbnz(X4, look);|
 page moved is not noticed|cpu/cpu|        if (known.last != key \|\| known.phys != phys) known.since|        if (known.last != key) known.since

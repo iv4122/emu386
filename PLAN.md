@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) too. Next is M10 (optional) or M11. Version 15, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) and M11 (Pentium III, ACPI, faster JIT) too. M10 (real USB devices) is optional and waits. Next is M12 (Windows 2000). Version 16, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -185,16 +185,20 @@ The app opens with a list of images: name, system, size, last screenshot. Tap on
 - Inline the TLB lookup, with a slow path for I/O, page faults and pages holding translated code.
 - Keep a table from host address to guest EIP, so faults are reported at the exact instruction.
 - Detect ARM features at run time. These cores are ARMv8.2, so newer flag instructions are missing.
+- Two kinds of code (M11): small code that shares its memory accesses, and written-out code for what runs all the time. The start of a system
+  runs much code only a few times, and is slowed down by what does not fit into the processor's instruction cache.
 
 **Floating point**
 
 | Guest mode | How it runs | Used by |
 |---|---|---|
-| x87 set to 64-bit precision | Exact 80-bit software (our own, `core/cpu/float80.cpp`) | Default after reset, precise math |
-| x87 set to 24/53-bit precision | Native ARM float/double | Most compiled programs, Direct3D games |
-| SSE | Native ARM SIMD | XP-era programs, 3D drivers |
+| x87, ordinary numbers, every precision | Short functions for compiled code (`core/cpu/fpu_fast.cpp`), **exact to the last bit** | Nearly everything |
+| x87, the rest: NaN, infinity, exceptions, sine and so on | Exact 80-bit software (our own, `core/cpu/float80.cpp`) | Rare cases |
+| SSE | Exact software (`core/cpu/float32.cpp`), called by the interpreter | XP-era programs, 3D drivers |
 
-64-bit integers loaded with FILD stay exact in every mode, because programs copy data that way. The fast modes arrive in M11.
+**Changed in M11:** the plan was to use the phone's own floating-point unit for 24 and 53 bits. But its results differ in rare cases, and then the phone would no longer do the same
+as the PC, which is the strongest test of this project. The short functions are exact, and calculations run almost twice as fast as before. The phone's unit, also for SSE, comes back into
+question with the 3D games of stage D.
 
 **Layout:** `core/` (cpu, jit, mem, devices, usb, video3d, machine), `host/` (desktop, android), `app/`, `firmware/`, `tests/`, `tools/`.
 
@@ -416,13 +420,27 @@ Passed on 2027-01-01. The pointer of Windows 98 goes to where the finger touches
 - **Stage B is done except for its optional part:** "at least one real USB device plugged into the phone works in the guest" is M10.
 - **Idea for USB sticks in Windows 98:** its CD has all parts of the driver but one. A small driver of our own could fill the gap. Not planned so far.
 
+### M11 results
+Passed on 2027-01-01. There is a second kind of PC with a Pentium III and ACPI, and compiled code is faster.
+
+| Check | Result |
+|---|---|
+| MMX and SSE against this PC's real processor | 556 instructions with 20,000 tests each, **all equal** |
+| Linux with ACPI | **Starts, checks its clock with the ACPI timer, switches off by itself.** The power button works |
+| 400 million instructions/s for 10 minutes | **486 million/s on average, never below 459**, no heat warning. The work: Linux packs, sorts, calculates, searches files and starts many small programs, without a pause |
+| Windows 98 PC | Unchanged: a complete installation gives the same disks as in M9, on the PC and on the phone |
+
+- **400 million/s does not hold for every kind of work.** The plan did not say which one was meant. Calculations reach 900 to 2,800. But the start of a system runs large amounts of code
+  only a few times: 284 when Linux starts, 179 when Windows 98 starts. So Windows 2000 and XP will start slowly, and run well after that.
+- **The go/no-go question** of section 7 is answered with yes for Windows 2000. For XP, the numbers of M12 will say more.
+
 ## 7. Speed targets
 
 | Stage | Guest speed on the phone *(estimate)* | What to expect |
 |---|---|---|
 | Interpreter (M6) | **Measured: 57-130 million instructions/s** | Windows 98 is usable: desktop after 9 s, 12 s on the first start of a day |
 | JIT (M7) | **Measured: 140-175 million instructions/s in the Windows start, 1,100-1,500 in calculations** (the estimate was 250-500) | Windows 98 comfortable |
-| JIT round 2 (M11) | 400 million/s or more, sustained | Windows 2000 fine; **XP only a little above its minimum** and slow to boot |
+| JIT round 2 (M11) | **Measured: 486 million instructions/s for 10 minutes** in a mix of work, 180-280 in the start of a system, 980-2,800 in calculations | Windows 2000 fine; **XP only a little above its minimum** and slow to boot |
 | Voodoo 2 (M14) | - | 640x480 games from about 1998, roughly 15-30 fps |
 | XP x64 (M16) | Not estimated | Slower and more memory-hungry than 32-bit XP. Decided after XP is measured in M13 |
 | SVGA 3D (M15) | - | Works, but probably slow. SoftGPU's own figures are 30-100 fps on a desktop i7 with a GTX 1650 |
@@ -497,7 +515,8 @@ CPU-Z is free, and I download it from its maker, cpuid.com, in M5 (Windows 98), 
 | **Windows 98:** if a tablet moves and presses in one message, Windows presses at the old place | First the movement, then the button, in two messages (M9) |
 | **Windows 98:** it ignores the wheel of a USB tablet | The wheel goes through the PS/2 mouse beside it (M9) |
 | **Windows 98:** has no built-in driver for USB sticks. It finds the stick and asks for one | Files go in through a CD image or a second hard disk, or a driver you supply |
-| **Linux without ACPI:** it compares its clock with the old timer chip, and if that was late once, a storm of timer interrupts stops everything | Start it with `tsc=reliable`. Should go away with ACPI in M11 |
+| **Linux without ACPI:** it compares its clock with the old timer chip, and if that was late once, a storm of timer interrupts stops everything | Start it with `tsc=reliable`. Not needed on the `nt` PC, which has the ACPI timer (M11) |
+| **Linux:** it believes the ACPI registers of this chipset only if they are at port 600h | They are there (M11) |
 | **Windows 98:** it believes a BIOS that announces Plug and Play, and then does not look for the PCI bus itself | The BIOS does not announce it (M5) |
 | **Windows 98:** 32-bit programs have a data segment that grows down, so that accesses near address 0 are caught | Both kinds of segments are on the fast path (M6). The JIT needs it too |
 | **Windows 98:** the first start of every day takes longer, because it saves its registry | Time measurements say which kind of start it was; `--now` for scripts (M6) |

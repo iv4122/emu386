@@ -15,8 +15,8 @@ namespace emu {
 namespace {
 
 constexpr char kMagic[8] = {'E', 'M', 'U', 'S', 'T', 'A', 'T', 'E'};
-constexpr uint32_t kVersion = 3;  // 2 and 3: sections that older files do not have
-constexpr uint32_t kConfVersion = 3;  // 2: cards. 3: USB, and the stick is one of the media
+constexpr uint32_t kVersion = 4;  // 2 to 4: sections that older files do not have
+constexpr uint32_t kConfVersion = 4;  // 2: cards. 3: USB, and the stick is one of the media. 4: profile
 constexpr size_t kPage = 4096;
 
 struct SectionHead { char name[4]; uint32_t version; uint64_t size; };
@@ -67,7 +67,7 @@ void text(StateIo& s, std::string& t) { s.list(t); }
 // Every device, with the version of its section. A device that gets new fields increases its version and looks at
 // StateIo::version when it reads an older one. A new device needs the version of the file that has it first.
 template <class F> void Machine::sections(F&& each) {
-    each("CPU ", 3, [this](StateIo& s) { cpu.state(s); });
+    each("CPU ", 4, [this](StateIo& s) { cpu.state(s); });
     each("CLCK", 1, [this](StateIo& s) { clock.state(s); });
     each("PC  ", 1, [this](StateIo& s) { s(misc.port92, misc.post, a20_, reset_wanted_, resets_); });
     each("PIC ", 1, [this](StateIo& s) { pic.state(s); });
@@ -86,6 +86,7 @@ template <class F> void Machine::sections(F&& each) {
     }, 2);
     each("NET ", 1, [this](StateIo& s) { if (network) network->state(s); }, 2);
     each("USB ", 1, [this](StateIo& s) { if (usb) usb->state(s); }, 3);
+    each("PWR ", 1, [this](StateIo& s) { if (power) power->state(s); }, 4);
 }
 
 std::array<Disk*, 6> Machine::media() {
@@ -106,7 +107,7 @@ bool Machine::save_state(const std::string& path, const std::string& note, std::
     StateIo conf;
     uint32_t mb = config.ram_mb;
     conf(mb);
-    conf(config.video, config.sound, config.network, config.usb);
+    conf(config.video, config.sound, config.network, config.usb, config.profile);
     for (Disk* d : media()) {
         uint64_t size = d ? d->size() : 0, id = d ? d->stamp() : 0;
         if (d && !id) { error = "a disk has changes that are not kept"; return false; }
@@ -168,9 +169,11 @@ bool Machine::load_state(const std::string& path, std::string& error) {
     SoundCard sound = SoundCard::None;
     NetworkCard card = NetworkCard::None;
     UsbController controller = UsbController::None;
+    Profile profile = Profile::Win98;
     if (s->version >= 2) (*s)(video, sound, card);
     if (s->version >= 3) (*s)(controller);
-    if (video != config.video || sound != config.sound || card != config.network || controller != config.usb) { error = "the saved state needs the cards the PC had then"; return false; }
+    if (s->version >= 4) (*s)(profile);
+    if (video != config.video || sound != config.sound || card != config.network || controller != config.usb || profile != config.profile) { error = "the saved state needs the cards the PC had then"; return false; }
     static const char* const kNames[] = {"the hard disk", "the second hard disk", "the CD", "the floppy disk", "the second floppy disk", "the USB stick"};
     int n = 0;
     for (Disk* d : media()) {

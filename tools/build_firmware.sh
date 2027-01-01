@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds firmware/bios.bin, firmware/vgabios.bin and firmware/vgabios-cirrus.bin from the SeaBIOS sources (LGPL-3),
+# Builds firmware/bios.bin, bios-nt.bin, vgabios.bin and vgabios-cirrus.bin from the SeaBIOS sources (LGPL-3),
 # with the changes in firmware/*.patch.
 # Needs gcc, make, python3 and iasl (package acpica-tools). The result is in git, so this is only for updates.
 version=rel-1.17.0
@@ -20,6 +20,7 @@ build() {  # NAME RESULT PATCHES...
     rm -rf "$work"
 }
 build bios bios.bin bios & a=$!
+build bios-nt bios.bin bios & d=$!
 build vgabios vgabios.bin vgabios & b=$!
 build vgabios-cirrus vgabios.bin vgabios vgabios-cirrus & c=$!
-wait $a && wait $b && wait $c && ls -l "$here"/firmware/*.bin && sha256sum "$here"/firmware/*.bin
+wait $a && wait $b && wait $c && wait $d && ls -l "$here"/firmware/*.bin && sha256sum "$here"/firmware/*.bin

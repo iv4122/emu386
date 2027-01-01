@@ -13,6 +13,10 @@ Machine::Machine(MachineConfig c)
       keyboard(*this), pci(*this), ide(*this), floppy(*this), vga(*this, config.video), fw_cfg(*this), misc(*this) {
     clock.set_speed(config.mips);
     config.bios.resize((config.bios.size() + 0xFFFF) & ~size_t(0xFFFF), 0xFF);
+    if (config.profile == Profile::Nt) {
+        power = std::make_unique<PowerManagement>(*this);
+        add_acpi_tables();
+    }
     if (config.sound == SoundCard::Sb16) sb16 = std::make_unique<Sb16>(*this);
     if (config.network == NetworkCard::Rtl8029) network = std::make_unique<Rtl8029>(*this, config.nat);
     if (config.usb == UsbController::Uhci) usb = std::make_unique<Uhci>(*this, std::move(config.stick));
@@ -39,6 +43,7 @@ void Machine::reset() {
     floppy.reset();
     vga.reset();
     fw_cfg.reset();
+    if (power) power->reset();
     if (sb16) sb16->reset();
     if (network) network->reset();
     if (usb) usb->reset();
@@ -171,8 +176,7 @@ void Machine::Misc::io_write(uint16_t port, uint32_t value, int) {
         m.set_a20(1, value & 2);
     } else if (port == 0x8900 || port == 0x8901) {  // power switch, used by our BIOS like the power register of a real chipset: bit 13 is "off"
         if (port == 0x8900 || !(value & 0x20)) return;
-        m.off_wanted_ = true;
-        m.cpu.stop();
+        m.switch_off();
     } else if (port == 0xF0) {  // the handler of interrupt 13 has seen the coprocessor error
         m.pic.set(13, false);
         m.cpu.fpu.ignore_error = true;

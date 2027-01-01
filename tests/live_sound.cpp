@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
     MachineConfig c;
     const std::string firmware = argv[2];
     const double seconds = argc > 3 ? std::atof(argv[3]) : 20;
-    if (!load_image(argv[1], info, error) || !read_file(firmware + "/bios.bin", c.bios) ||
+    if (!load_image(argv[1], info, error) || !read_file(firmware + "/" + bios_file(info.profile), c.bios) ||
         !read_file(firmware + (info.video == VideoCard::Cirrus ? "/vgabios-cirrus.bin" : "/vgabios.bin"), c.vga_bios) ||
         !(c.hard_disk[0] = Disk::open(info.disk_path(), Disk::Changes::Temporary, "", error, std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp"))) return std::printf("%s\n", error.c_str()), 1;
     c.ram_mb = info.ram_mb;

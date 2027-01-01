@@ -6,7 +6,8 @@ See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHON
 **Now:** an Android app with a list of PCs. It runs FreeDOS with touch keyboard and mouse, and continues where you left off.
 The processor is a complete Pentium with coprocessor. **Windows 98 installs from its CD and runs on the phone**, about 6 seconds from the
 start to the desktop: a compiler turns the PC's code into ARM64 code. It runs in 800x600 with 16-bit color, with sound, network and
-a USB pointer: you touch what is on its screen. Next is a newer processor for Windows 2000 and XP (M11).
+a USB pointer: you touch what is on its screen. There is also a second, newer kind of PC with a Pentium III and ACPI, for Windows 2000 and XP.
+So far Linux runs on it. Windows 2000 is next (M12).
 
 | | | | |
 |---|---|---|---|
@@ -98,7 +99,10 @@ tools/phone_windows98.sh windows-98-se                   # the app: 10 starts, a
 ```
 
 **Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `test` (compiler against interpreter), `push`, `run`,
-`sound` (starts an image in real time and counts gaps in the sound), `clean`.
+`sound` (starts an image in real time and counts gaps in the sound), `speed` (Linux works for 10 minutes), `clean`.
+
+**Two kinds of PC.** `--profile win98` (the normal one) is a Pentium with 200 MHz, `--profile nt` a Pentium III with 500 MHz and ACPI.
+An image remembers its kind, and it never changes, because an installed Windows does not survive that.
 
 **Phone app** (Git Bash; JDK 17 is not on the PATH, so it is named here):
 ```

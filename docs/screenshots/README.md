@@ -33,6 +33,7 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `phone-m9-devices.png` | M9: Device Manager with the USB controller and the tablet ("HID-compliant mouse") | phone * |
 | `app-usb-stick.png` | M9: a CD, a floppy or a USB stick can be put in while the PC runs | phone |
 | `app-settings-usb.png` | M9: settings of a PC, with USB and touch | phone |
+| `phone-m11-linux-acpi.png` | M11: Linux on the second kind of PC, with a Pentium III and ACPI | phone * |
 | `app-new-disk.png` | M6: a new PC that will install Windows 98 from the CD | phone |
 | `phone-m6-sideways.png` | M6: Windows 98 with CPU-Z, held sideways | phone |
 | `pc-m5-windows98-setup.png`, `pc-m5-windows98-welcome.png` | M5: Windows 98 setup, and its first start | PC |

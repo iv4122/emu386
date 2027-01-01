@@ -32,6 +32,8 @@ class PcImage(val folder: File) {
     var cd by text("cd")
     var floppy by text("floppy")
     var stick by text("stick")
+    /** "win98" or "nt": which PC it is. Decided when the system is installed. See core/machine/machine.h. */
+    val profile by text("profile", "win98")
     /** The cards, see core/machine/library.h. Images from before version 0.8 do not name them, USB came with 0.9. */
     var video by text("video", "vga")
     var sound by text("sound", "none")

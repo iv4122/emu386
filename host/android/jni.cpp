@@ -82,6 +82,7 @@ std::string start(const std::string& options, std::vector<uint8_t> bios, std::ve
     if (const std::string f = o.get("second", ""); !f.empty() && !(c.hard_disk[1] = hard_disk(f, second, error))) return error;
     if (const std::string f = o.get("cd", ""); !f.empty() && !(c.cd = medium("cd", f, error))) return error;
     if (const std::string f = o.get("floppy", ""); !f.empty() && !(c.floppy[0] = medium("floppy", f, error))) return error;
+    c.profile = info.profile;
     c.boot = info.boot;
     c.ram_mb = info.ram_mb;
     c.video = info.video;

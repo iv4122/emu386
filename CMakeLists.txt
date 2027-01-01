@@ -19,12 +19,12 @@ if(EMU_CHECKED)
 endif()
 
 add_library(emucore STATIC
-  core/machine/machine.cpp core/machine/state.cpp core/machine/runner.cpp core/machine/sound_queue.cpp core/machine/library.cpp core/disk/disk.cpp core/util/json.cpp core/util/png.cpp
-  core/devices/pic.cpp core/devices/pit.cpp core/devices/dma.cpp core/devices/rtc.cpp core/devices/keyboard.cpp core/devices/fwcfg.cpp
+  core/machine/machine.cpp core/machine/state.cpp core/machine/acpi.cpp core/machine/runner.cpp core/machine/sound_queue.cpp core/machine/library.cpp core/disk/disk.cpp core/util/json.cpp core/util/png.cpp
+  core/devices/pic.cpp core/devices/pit.cpp core/devices/dma.cpp core/devices/rtc.cpp core/devices/keyboard.cpp core/devices/fwcfg.cpp core/devices/power.cpp
   core/devices/pci.cpp core/devices/ide.cpp core/devices/floppy.cpp core/devices/vga.cpp core/devices/cirrus.cpp core/devices/blitter.cpp core/devices/audio.cpp core/devices/sb16.cpp core/devices/opl3.cpp core/devices/rtl8029.cpp core/net/nat.cpp
   core/usb/device.cpp core/usb/hid.cpp core/usb/stick.cpp core/usb/uhci.cpp
   core/probe_report.cpp core/bench/minicpu.cpp core/bench/corebench.cpp core/jit/jitmem_probe.cpp core/jit/jit.cpp
-  core/cpu/cpu.cpp core/cpu/protect.cpp core/cpu/decode.cpp core/cpu/exec.cpp core/cpu/fpu.cpp core/cpu/float80.cpp)
+  core/cpu/cpu.cpp core/cpu/protect.cpp core/cpu/decode.cpp core/cpu/exec.cpp core/cpu/fpu.cpp core/cpu/fpu_fast.cpp core/cpu/float80.cpp core/cpu/simd.cpp core/cpu/float32.cpp core/cpu/msr.cpp)
 target_include_directories(emucore PUBLIC core)
 if(EMU_CHECKED)  # the M0 measuring tool takes minutes to compile with checks
   set_source_files_properties(core/bench/minicpu.cpp PROPERTIES COMPILE_OPTIONS -fno-sanitize=all)
@@ -71,7 +71,8 @@ else()
   add_executable(run_sst386 tests/sst386/run_sst386.cpp)
   add_executable(run_test386 tests/test386/run_test386.cpp)
   add_executable(test_x87 tests/x87/test_x87.cpp)
-  foreach(t test_m0 test_a64 test_blitter test_jit test_cpu test_disk test_net test_usb test_sound_queue test_state test_runner live_sound run_sst386 run_test386 test_x87)
+  add_executable(test_simd tests/simd/test_simd.cpp)
+  foreach(t test_m0 test_a64 test_blitter test_jit test_cpu test_disk test_net test_usb test_sound_queue test_state test_runner live_sound run_sst386 run_test386 test_x87 test_simd)
     target_link_libraries(${t} PRIVATE emucore Threads::Threads)
     target_compile_options(${t} PRIVATE -Wall -Wextra)
   endforeach()
@@ -98,12 +99,14 @@ else()
   set(LINUX_TEST all CACHE STRING "all, quick or none")
   add_test(NAME linux COMMAND bash ${CMAKE_SOURCE_DIR}/tests/linux/boot.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:emu386>" ${LINUX_TEST})
   add_test(NAME linux_usb COMMAND bash ${CMAKE_SOURCE_DIR}/tests/linux/usb.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:emu386>" ${LINUX_TEST})
+  add_test(NAME linux_acpi COMMAND bash ${CMAKE_SOURCE_DIR}/tests/linux/acpi.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:emu386>" ${LINUX_TEST})
   add_test(NAME test386 COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test386/run.sh "${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:run_test386>" ${TEST386_DIR} ${CMAKE_BINARY_DIR}/test386)
   set(X87_TESTS 20000 CACHE STRING "How often test_x87 tests each instruction")
   add_test(NAME x87 COMMAND test_x87 ${X87_TESTS})
+  add_test(NAME simd COMMAND test_simd ${X87_TESTS})
   add_test(NAME sst386 COMMAND run_sst386 ${SST386_DIR} -n ${SST386_EVERY} -v 1)
   if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")  # every block is compiled at once, so that these test the compiler
-    set_tests_properties(cpu test386 x87 sst386 PROPERTIES ENVIRONMENT EMU386_JIT=1)
+    set_tests_properties(cpu test386 x87 simd sst386 PROPERTIES ENVIRONMENT EMU386_JIT=1)
   endif()
 endif()
 

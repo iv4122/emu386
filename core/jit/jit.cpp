@@ -8,6 +8,7 @@
 // w9..w12, as the numbers they can be worked out from. And in Cpu::f, after an instruction that the interpreter has done.
 #include "jit.h"
 
+#include "../cpu/fpu_fast.h"
 #include "../cpu/ops.h"
 #include "a64.h"
 
@@ -34,6 +35,8 @@ void Jit::forget_jumps() {}
 bool Jit::compile(Block&) { return false; }
 void Jit::link(Link&, Block&) {}
 void Jit::drop(Block&) {}
+uint32_t Jit::place(const Block&) const { return 0; }
+bool Jit::seen(Block&) { return false; }
 void Jit::flush() {}
 
 #else
@@ -49,6 +52,10 @@ enum class Kind : uint8_t {
     OTHER, ALU, TEST, MOV, UNARY, MULDIV, IMUL2, IMUL3, SHIFT_IMM, SHIFT_CL, MOVX, LEA, XCHG, PUSH_REG, PUSH_MEM, PUSH_IMM, PUSH_SEG, POP_REG,
     LEAVE, MOV_FROM_SEG, PUSHF, POPF, IN, OUT, JCC, SETCC, JMP, CALL, JMP_IND, CALL_IND, RET, LOOP, CBW, CWD, NOP, CLD, STD, CLI, BSWAP,
     STI, ROTATE, CARRY, SHLD, LODS, STOS, MOVS, XLAT, PUSHA, POPA, RDTSC,
+    BIT, BIT_SCAN, CMOV, CMPXCHG, XADD, POP_MEM, SHLD_CL, LAHF, SAHF,
+    FPU,        // x87, with a function of fpu_fast.cpp
+    FPU_AX,     // FNSTSW AX
+    FPU_WAIT,
     SEG_LOAD,   // changes the situation
     SS_LOAD,    // MOV SS, POP SS
     FAR_LOAD,   // LDS, LES, LFS, LGS, and LSS, which stays with the interpreter
@@ -58,6 +65,7 @@ enum AluOp { ADD, OR, ADC, SBB, AND, SUB, XOR, CMP };
 enum UnaryOp { INC, DEC, NOT, NEG };
 enum ShiftOp { ROL, ROR_, RCL, RCR, SHL, SHR, SAL, SAR };
 enum LoopOp { LOOPNE, LOOPE, LOOP_, JCXZ };
+enum BitOp { BT, BTS, BTR, BTC };
 
 const std::unordered_map<Handler, Op>& meanings() {
     static const auto table = [] {
@@ -78,6 +86,8 @@ const std::unordered_map<Handler, Op>& meanings() {
                 }
                 for (int op : {ROL, ROR_, RCL, RCR}) add(ops::shift_imm[op][place][size], Kind::ROTATE, op, place, size);
                 add(ops::xchg[place][size], Kind::XCHG, 0, place, size);
+                add(ops::cmpxchg[place][size], Kind::CMPXCHG, 0, place, size);
+                add(ops::xadd[place][size], Kind::XADD, 0, place, size);
             }
             add(ops::lods[0][size], Kind::LODS, 0, 0, size);
             add(ops::stos[0][size], Kind::STOS, 0, 0, size);
@@ -96,9 +106,16 @@ const std::unordered_map<Handler, Op>& meanings() {
                     for (int from = 0; from < 2; from++) add(ops::movx[sign][from][place][n], Kind::MOVX, sign << 1 | from, place, size);
                 add(ops::jmp_ind[place][n], Kind::JMP_IND, 0, place, size);
                 add(ops::call_ind[place][n], Kind::CALL_IND, 0, place, size);
+                for (int op = 0; op < 4; op++) {  // with 4 added: the number of the bit is a constant
+                    add(ops::bt_reg[op][place][n], Kind::BIT, op, place, size);
+                    add(ops::bt_imm[op][place][n], Kind::BIT, op + 4, place, size);
+                }
+                for (int reverse = 0; reverse < 2; reverse++) add(ops::bscan[reverse][place][n], Kind::BIT_SCAN, reverse, place, size);
+                for (int cc = 0; cc < 16; cc++) add(ops::cmov[cc][place][n], Kind::CMOV, cc, place, size);
             }
             for (int place = 0; place < 2; place++) add(ops::mov_rm_seg[place][n], Kind::MOV_FROM_SEG, 0, place, size);
             for (int right = 0; right < 2; right++) add(ops::shld_imm[right][ops::INREG][n], Kind::SHLD, right, 0, size);
+            add(ops::pop_mem[n], Kind::POP_MEM, 0, 0, size);
             add(ops::lea[n], Kind::LEA, 0, 0, size);
             add(ops::push_reg[n], Kind::PUSH_REG, 0, 0, size);
             add(ops::push_mem[n], Kind::PUSH_MEM, 0, 0, size);
@@ -137,6 +154,11 @@ const std::unordered_map<Handler, Op>& meanings() {
         add(ops::std, Kind::STD, 0, 0, 0);
         add(ops::cli, Kind::CLI, 0, 0, 0);
         add(ops::bswap, Kind::BSWAP, 0, 0, 2);
+        for (int right = 0; right < 2; right++) add(ops::shld_cl[right][ops::INREG][1], Kind::SHLD_CL, right, 0, 2);
+        add(ops::lahf, Kind::LAHF, 0, 0, 0);
+        add(ops::sahf, Kind::SAHF, 0, 0, 0);
+        add(ops::fpu, Kind::FPU, 0, 0, 0);
+        add(ops::wait, Kind::FPU_WAIT, 0, 0, 0);
         return m;
     }();
     return table;
@@ -144,7 +166,7 @@ const std::unordered_map<Handler, Op>& meanings() {
 
 constexpr Gpr CPU = X19, READS = X28, WRITES = X17, EIP = X13, BUDGET = X15, FA = X9, FB = X10, FR = X11, KIND = X12;
 constexpr Gpr guest(int n) { return Gpr(X20 + n); }
-constexpr int kFrame = 256, kReturnSlot = 96, kCallSlot = 104, kFlagSlot = 112, kRefillSlot = 128;  // stack frame of enter()
+constexpr int kFrame = 272, kReturnSlot = 96, kCallSlot = 104, kFlagSlot = 112, kMissSlot = 256, kPieceSlot = 264, kRefillSlot = 128;  // stack frame of enter()
 constexpr uint64_t kEvent = 1ull << 63;        // in BUDGET: something has to be done before the next block
 
 #define AT(member) uint32_t(offsetof(Cpu, member))
@@ -163,6 +185,7 @@ enum class Conv : uint8_t { SUB, ADD, LOGIC };
 
 struct Exit { Label stub; uint32_t site; Link* link; };
 struct Guard { Label at, back; Gpr la; int size, k; bool write; };  // an access to a page that is not in the normal table
+struct Helped { int32_t back; int k; };  // instruction k has called a common piece for its memory access, which returns to `back`
 
 }  // namespace
 
@@ -171,18 +194,18 @@ struct Jit::Work {
     std::vector<std::pair<Label, uint64_t>> numbers;
     std::vector<Exit> exits;
     std::vector<Guard> guards;
-    void clear(int32_t often, int32_t rare) { a.clear(often, rare); numbers.clear(); exits.clear(); guards.clear(); }
+    std::vector<Helped> helped;
+    void clear(int32_t often, int32_t rare) { a.clear(often, rare); numbers.clear(); exits.clear(); guards.clear(); helped.clear(); }
 };
 
 class Compiler {
 public:
-    Compiler(Jit& j, Block& b) : j_(j), b_(b), n_(b.count), a(j.work_->a), numbers_(j.work_->numbers), exits_(j.work_->exits), guards_(j.work_->guards), flat_data_(b.tag & (Cpu::FLAT_DATA | Cpu::FLAT_ABOVE)),
-        flat_code_(b.tag & Cpu::FLAT_CODE), big_stack_(b.tag & Cpu::BIG_STACK) { j.work_->clear(int32_t(j.often_), int32_t(j.rare_)); }
+    Compiler(Jit& j, Block& b) : j_(j), b_(b), n_(b.count), a(j.work_->a), numbers_(j.work_->numbers), exits_(j.work_->exits), guards_(j.work_->guards), helped_(j.work_->helped), flat_data_(b.tag & (Cpu::FLAT_DATA | Cpu::FLAT_ABOVE)),
+        flat_code_(b.tag & Cpu::FLAT_CODE), big_stack_(b.tag & Cpu::BIG_STACK), wide_(j.wide(b)) { j.work_->clear(int32_t(j.often_), int32_t(j.rare_)); }
     void run();
 
     // The common pieces
-    struct Common { uint32_t out, leave, link, reload, call, refill, search, guarded[3], nzcv_sub, nzcv_add, enter, settle, parity, pushf, popf; };
-    static Common common(Assembler& a, const Jit& j, const Cpu& c);
+    static Jit::Common common(Assembler& a, const Jit& j, const Cpu& c);
 
 private:
     static constexpr int kMax = 32;
@@ -197,6 +220,8 @@ private:
         bool settles = false;     // works with the flags in Cpu::f
         bool keep = false;        // its flags may be asked for later in another way, so they must be kept in FA, FB, FR, KIND
         Conv conv = Conv::SUB;    // meaning of NZCV before it
+        bool helped = false;      // a common piece may have to go to `slow`
+        FastFpu fpu;              // for Kind::FPU
         bool needs_entry = false; // the interpreter may come back here
         Label start, entry, slow, near;  // near: for jumps that don't reach `slow`
     };
@@ -207,8 +232,10 @@ private:
     std::vector<std::pair<Label, uint64_t>>& numbers_;
     std::vector<Exit>& exits_;
     std::vector<Guard>& guards_;
+    std::vector<Helped>& helped_;
     uint32_t flat_data_;
     const bool flat_code_, big_stack_;
+    bool wide_;             // memory accesses are written out. Otherwise common pieces do them: much smaller, but not as fast in a loop
     bool fixed_ = true;           // the situation at the end of the block is the one at its beginning
     std::array<Info, kMax> info_;
     Label leave_, search_;
@@ -239,6 +266,8 @@ private:
     void set_stack(Gpr sp);
     void drop(uint32_t bytes);
     void push(int k, Gpr v, int size);
+    bool quick_stack(int size) const { return !wide_ && big_stack_ && flat_data_ && size == 2; }  // there are common pieces for the whole instruction
+    void help(int k, uint32_t piece) { far_call(piece); helped_.push_back({a.here(), k}); info_[size_t(k)].helped = true; }
 
     // instructions
     void emit(int k);
@@ -250,12 +279,19 @@ private:
     void muldiv(int k);
     void rotate(int k);
     void shift_double(int k);
+    void shift_double_by_cl(int k);
+    void doubly_shifted(int k, Gpr x);
+    void bit(int k);
+    void bit_scan(int k);
+    void conditional_move(int k);
+    void exchange(int k);
+    void fpu(int k);
     void string(int k);
     void load_segment(int k, int s, Gpr sel);
     void hold_interrupts(int k);
     void kind(uint32_t v) { a.mov_i(KIND, v); }
-    void settle() { far_call(j_.settle_); }                // brings the flags to Cpu::f. Changes x0 to x8 and NZCV
-    void nzcv_again(const Info& in) { if (in.live) far_call(j_.nzcv_sub_); }  // after something that made flags in Cpu::f
+    void settle() { far_call(j_.at_.settle); }                // brings the flags to Cpu::f. Changes x0 to x8 and NZCV
+    void nzcv_again(const Info& in) { if (in.live) far_call(j_.at_.nzcv_sub); }  // after something that made flags in Cpu::f
     Gpr place(int reg, uint32_t amask) { if (amask == 0xFFFF) { a.and_i(X0, guest(reg), 0xFFFF); return X0; } return guest(reg); }
     void advance(int reg, uint32_t amask, uint32_t by) {
         if (amask != 0xFFFF) return add_number(guest(reg), guest(reg), by, X1);
@@ -263,7 +299,7 @@ private:
         a.bfi(guest(reg), X0, 0, 16);
     }
     void port(int k);
-    void call(uint64_t fn) { load_number(X16, fn); far_call(j_.call_); }  // a C++ function: x1... = arguments after the Cpu, result in x0
+    void call(uint64_t fn) { load_number(X16, fn); far_call(j_.at_.call); }  // a C++ function: x1... = arguments after the Cpu, result in x0
     void branch(int cc, Conv conv, Label& to);
     void setcc(int cc, Conv conv);  // 0 or 1 in x4
     bool condition(int cc, Conv conv, Cond& c) const;
@@ -305,6 +341,21 @@ void Compiler::read_block() {
             }
             case Kind::CARRY: in.native = true; in.settles = true; in.kills = F_ALL; break;
             case Kind::SHLD: { const uint32_t n = i.imm & 31; in.native = n && n < 8u << op.size; in.kills = F_ALL; break; }
+            case Kind::SHLD_CL: in.native = true; break;  // kills nothing: the count may be 0
+            case Kind::BIT: case Kind::BIT_SCAN: in.native = true; in.exits = memory; in.settles = true; in.kills = F_ALL; break;
+            case Kind::SAHF: in.native = true; in.settles = true; in.kills = F_ALL; break;
+            case Kind::LAHF: in.native = true; in.settles = true; break;
+            case Kind::CMPXCHG: case Kind::XADD: in.native = true; in.exits = memory; in.kills = F_ALL; break;
+            case Kind::POP_MEM: in.native = big_stack_ || (i.base != ESP * 4 && i.index != ESP * 4); in.exits = true; break;
+            case Kind::FPU:
+                in.exits = true;
+                in.fpu = fast_fpu(i);
+                in.native = in.fpu.fn;
+                if (in.fpu.use == FastFpu::FLAGS) in.kills = F_ALL;
+                if (i.imm == 0x7E0) { op.kind = Kind::FPU_AX; in.native = true; }
+                break;
+            case Kind::FPU_AX: break;  // only found here
+            case Kind::FPU_WAIT: in.native = true; in.exits = true; break;
             case Kind::LODS: case Kind::STOS: case Kind::MOVS: case Kind::XLAT: case Kind::PUSHA: case Kind::POPA: in.native = true; in.exits = true; break;
             case Kind::RDTSC: case Kind::STI: in.native = !(b_.tag & Cpu::LEVEL3); in.exits = true; break;
             case Kind::ALU:
@@ -324,7 +375,7 @@ void Compiler::read_block() {
                 in.exits = memory;
                 in.kills = op.op == NOT ? 0 : op.op == NEG ? F_ALL : F_NZ | F_V;
                 break;
-            case Kind::MULDIV: in.native = op.size == 2 && op.op < 3; in.exits = memory || op.op == 2; in.kills = op.op < 2 ? F_ALL : 0; break;
+            case Kind::MULDIV: in.native = op.size == 2; in.exits = memory || op.op >= 2; in.kills = op.op < 2 ? F_ALL : 0; break;
             case Kind::IMUL2: case Kind::IMUL3: in.native = true; in.exits = memory; in.kills = F_ALL; break;
             case Kind::SHIFT_IMM: {
                 const uint32_t n = i.imm & 31;
@@ -333,8 +384,8 @@ void Compiler::read_block() {
                 in.kills = F_ALL;
                 break;
             }
-            case Kind::SHIFT_CL: in.native = op.size == 2 && !memory; break;  // kills nothing: the count may be 0
-            case Kind::MOVX: case Kind::XCHG: case Kind::SETCC:
+            case Kind::SHIFT_CL: in.native = op.size == 2; in.exits = memory; break;  // kills nothing: the count may be 0
+            case Kind::MOVX: case Kind::XCHG: case Kind::SETCC: case Kind::CMOV:
                 in.native = true;
                 in.exits = memory;
                 break;
@@ -360,7 +411,7 @@ void Compiler::read_block() {
                 in.exits = true;
                 break;
         }
-        if (op.kind == Kind::JCC || op.kind == Kind::SETCC) {
+        if (op.kind == Kind::JCC || op.kind == Kind::SETCC || op.kind == Kind::CMOV) {
             static constexpr uint8_t kNeeds[8] = {F_V, F_C, F_NZ, F_C | F_NZ, F_NZ, 0, F_NZ | F_V, F_NZ | F_V};
             in.reads = kNeeds[op.op >> 1];
             if (op.op >> 1 == 5) in.settles = true;  // parity
@@ -378,11 +429,11 @@ bool Compiler::reject(int k) const {
     const uint8_t wanted = in.live;
     switch (in.op.kind) {
         case Kind::UNARY: return in.op.op <= DEC && wanted & F_C;              // they keep the carry, NZCV does not
-        case Kind::IMUL2: case Kind::IMUL3: case Kind::SHIFT_CL: return wanted;
-        case Kind::MULDIV: case Kind::IN: case Kind::OUT: case Kind::PUSHF: case Kind::RDTSC: return wanted;
+        case Kind::IMUL2: case Kind::IMUL3: case Kind::SHIFT_CL: case Kind::SHLD_CL: return wanted;
+        case Kind::MULDIV: case Kind::IN: case Kind::OUT: case Kind::PUSHF: case Kind::LAHF: case Kind::RDTSC: return wanted;
         case Kind::SEG_LOAD: return wanted && b_.tag & Cpu::PROTECTED;
         case Kind::SHIFT_IMM: return wanted != 0 && wanted != F_C && wanted != F_NZ;
-        case Kind::SETCC: { Cond c; return in.op.op >> 1 == 5 ? wanted != 0 : !condition(in.op.op, in.conv, c); }
+        case Kind::SETCC: case Kind::CMOV: { Cond c; return in.op.op >> 1 == 5 ? wanted != 0 : !condition(in.op.op, in.conv, c); }
         default: return false;
     }
 }
@@ -408,7 +459,9 @@ void Compiler::plan_flags() {
                 case Kind::TEST: conv = Conv::LOGIC; break;
                 case Kind::UNARY: if (in.op.op != NOT) conv = Conv::SUB; break;
                 case Kind::SHIFT_IMM: conv = Conv::ADD; break;
-                case Kind::ROTATE: case Kind::CARRY: case Kind::SHLD: case Kind::POPF: conv = Conv::SUB; break;
+                case Kind::XADD: conv = Conv::ADD; break;
+                case Kind::ROTATE: case Kind::CARRY: case Kind::SHLD: case Kind::POPF: case Kind::BIT: case Kind::BIT_SCAN: case Kind::SAHF: case Kind::CMPXCHG: conv = Conv::SUB; break;
+                case Kind::FPU: if (in.kills) conv = Conv::SUB; break;
                 default: break;
             }
         }
@@ -471,11 +524,17 @@ Gpr Compiler::address(const Insn& i) {
 // The place in our memory of `off` in a segment, for the next load or store. Goes to the interpreter if there is anything special.
 // Changes x0 to x3, but not NZCV.
 Compiler::Mem Compiler::mem(int k, int seg, Gpr off, int size, bool write) {
+    const bool flat = flat_data_ && (seg == DS || seg == ES || seg == SS);
+    if (!wide_ && size < 4) {
+        if (off != X0) a.mov(X0, off);
+        help(k, j_.at_.mem[!flat ? 1 + SEG_COUNT + seg : flat_data_ & Cpu::FLAT_ABOVE ? 1 + seg : 0][write][size]);
+        return {X2, X0};
+    }
     Label& near = info_[size_t(k)].near;
     const uint32_t window = seg_at(seg) + uint32_t(write ? offsetof(Segment, writable) : offsetof(Segment, readable));
     const int last = (1 << size) - 1;
     Gpr la = off;
-    if (!flat_data_ || (seg != DS && seg != ES && seg != SS)) {
+    if (!flat) {
         a.ldpx(X1, X3, CPU, int(window));          // low, span
         a.subx(X1, off, X1);
         if (last) a.subx_i(X3, X3, uint32_t(last));
@@ -519,6 +578,10 @@ void Compiler::drop(uint32_t bytes) {
     a.bfi(guest(ESP), X0, 0, 16);
 }
 void Compiler::push(int k, Gpr v, int size) {
+    if (quick_stack(size)) {
+        if (v == ZR) { a.mov_i(X4, 0); v = X4; }
+        return help(k, j_.at_.push[flat_data_ & Cpu::FLAT_ABOVE ? 1 : 0][v == X4 ? 8 : v - guest(0)]);
+    }
     const Mem m = mem(k, SS, stack_top(1 << size), size, true);
     a.str_index(size, v, m.base, m.index);
     if (big_stack_) a.sub_i(guest(ESP), guest(ESP), 1u << size);
@@ -714,7 +777,14 @@ void Compiler::shift(int k) {
 void Compiler::shift_by_cl(int k) {
     const Info& in = info_[size_t(k)];
     const int op = in.op.op == SAL ? SHL : in.op.op;
-    const Gpr d = guest(insn(k).rm / 4);
+    const bool memory = in.op.form == ops::INMEM;
+    Mem m{};
+    Gpr d = guest(insn(k).rm / 4);
+    if (memory) {
+        m = operand(k, 2, true);
+        a.ldr_index(2, X4, m.base, m.index);
+        d = X4;
+    }
     Label nothing;
     if (in.keep) {
         a.and_i(X6, guest(ECX), 31);
@@ -727,6 +797,7 @@ void Compiler::shift_by_cl(int k) {
     else if (op == SHR) a.lsr(d, d, guest(ECX));
     else a.asr(d, d, guest(ECX));
     a.bind(nothing);
+    if (memory) a.str_index(2, d, m.base, m.index);
 }
 
 void Compiler::rotate(int k) {
@@ -793,19 +864,197 @@ void Compiler::shift_double(int k) {  // SHLD, SHRD with a number
     }
     if (in.keep || in.live) {
         a.ubfx(X7, x, right ? n - 1 : bits - n, 1);  // carry
-        a.eor(X6, x, X8);                            // overflow: the sign has changed
-        a.ubfx(X6, X6, bits - 1, 1);
-        a.eor(X6, X6, X7);
-        a.lsl_i(X7, X7, 31);
-        a.orr(X7, X7, X6, LSL, 30);
-        if (size == 1) a.sbfx(X6, X8, 0, 16); else a.mov(X6, X8);
-        static_assert(offsetof(Flags, cin) == offsetof(Flags, res) + 8 && offsetof(Flags, ex) == offsetof(Flags, res) + 12);
-        a.stp(X6, X7, CPU, int(AT(f)));
-        a.stp(ZR, ZR, CPU, int(AT(f)) + 8);
-        kind(0);
+        doubly_shifted(k, x);
     }
     put(i.rm, size, X8);
     nzcv_again(in);
+}
+
+// The flags of SHLD and SHRD. x: the old value, x7: the carry, x8: the result
+void Compiler::doubly_shifted(int k, Gpr x) {
+    const int size = info_[size_t(k)].op.size, bits = 8 << size;
+    a.eor(X6, x, X8);                                // overflow: the sign has changed
+    a.ubfx(X6, X6, bits - 1, 1);
+    a.eor(X6, X6, X7);
+    a.lsl_i(X7, X7, 31);
+    a.orr(X7, X7, X6, LSL, 30);
+    if (size == 1) a.sbfx(X6, X8, 0, 16); else a.mov(X6, X8);
+    static_assert(offsetof(Flags, cin) == offsetof(Flags, res) + 8 && offsetof(Flags, ex) == offsetof(Flags, res) + 12);
+    a.stp(X6, X7, CPU, int(AT(f)));
+    a.stp(ZR, ZR, CPU, int(AT(f)) + 8);
+    kind(0);
+}
+
+void Compiler::shift_double_by_cl(int k) {  // 32 bits, in a register
+    const Insn& i = insn(k);
+    const Info& in = info_[size_t(k)];
+    const bool right = in.op.op;
+    const Gpr x = guest(i.rm / 4), y = guest(i.reg / 4);
+    Label nothing;
+    a.and_i(X6, guest(ECX), 31);
+    a.cbz(X6, nothing);
+    a.sub(X5, ZR, X6);                               // shifts use the lowest 5 bits: 32 - n
+    if (right) { a.lsr(X8, x, X6); a.lsl(X7, y, X5); } else { a.lsl(X8, x, X6); a.lsr(X7, y, X5); }
+    a.orr(X8, X8, X7);
+    if (in.keep) {
+        if (right) a.sub_i(X5, X6, 1);
+        a.lsr(X7, x, X5);
+        a.and_i(X7, X7, 1);
+        doubly_shifted(k, x);
+    }
+    a.mov(x, X8);
+    a.bind(nothing);
+}
+
+// BT, BTS, BTR, BTC. They change only the carry
+void Compiler::bit(int k) {
+    const Insn& i = insn(k);
+    const Info& in = info_[size_t(k)];
+    const int size = in.op.size, op = in.op.op & 3, n = int(i.imm & ((8u << size) - 1));
+    const bool constant = in.op.op & 4, memory = in.op.form == ops::INMEM, flags = in.keep || in.live & ~F_C;
+    if (flags) settle();
+    Mem m{};
+    Gpr x = guest(i.rm / 4);
+    if (memory) {
+        Gpr off = address(i);
+        if (!constant) {                             // the number may reach outside of the operand
+            if (size == 2) a.asr_i(X1, guest(i.reg / 4), 5); else a.sbfx(X1, guest(i.reg / 4), 4, 12);
+            a.add(X0, off, X1, size);
+            if (i.amask == 0xFFFF) a.and_i(X0, X0, 0xFFFF);
+            off = X0;
+        }
+        m = mem(k, i.seg, off, size, op != BT);
+        a.ldr_index(size, X4, m.base, m.index);
+        x = X4;
+    }
+    if (constant) a.ubfx(X7, x, n, 1);
+    else {
+        a.and_i(X5, guest(i.reg / 4), (8u << size) - 1);
+        a.lsr(X7, x, X5);
+        a.and_i(X7, X7, 1);
+    }
+    if (op != BT) {
+        if (constant) {
+            if (op == BTS) a.orr_i(X8, x, 1u << n); else if (op == BTR) a.and_i(X8, x, ~(1u << n)); else a.eor_i(X8, x, 1u << n);
+        } else {
+            a.mov_i(X8, 1);
+            a.lsl(X8, X8, X5);
+            if (op == BTS) a.orr(X8, x, X8); else if (op == BTR) a.bic(X8, x, X8); else a.eor(X8, x, X8);
+        }
+        if (memory) a.str_index(size, X8, m.base, m.index); else put(i.rm, size, X8);
+    }
+    if (flags) {
+        a.ldr(2, X6, CPU, AT(f) + uint32_t(offsetof(Flags, cv)));
+        a.eor(X6, X6, X6, LSL, 1);                   // the overflow flag, in the top bit
+        a.eor(X6, X6, X7, LSL, 31);
+        a.lsr_i(X6, X6, 31);
+        a.lsl_i(X6, X6, 30);
+        a.orr(X6, X6, X7, LSL, 31);
+        a.str(2, X6, CPU, AT(f) + uint32_t(offsetof(Flags, cv)));
+    }
+    if (in.live == F_C) a.cmp(ZR, X7);
+    else nzcv_again(in);
+}
+
+// BSF, BSR. They change only the zero flag, and the register only if there is a bit
+void Compiler::bit_scan(int k) {
+    const Insn& i = insn(k);
+    const Info& in = info_[size_t(k)];
+    const int size = in.op.size;
+    settle();
+    Gpr x = guest(i.rm / 4);
+    if (in.op.form == ops::INMEM) {
+        const Mem m = operand(k, size, false);
+        a.ldr_index(size, X4, m.base, m.index);
+        x = X4;
+    } else if (size == 1) {
+        a.ubfx(X4, x, 0, 16);
+        x = X4;
+    }
+    a.cmp_i(x, 0);
+    a.ldr(2, X6, CPU, AT(f) + uint32_t(offsetof(Flags, res)));
+    a.ldr(2, X7, CPU, AT(f) + uint32_t(offsetof(Flags, ex)));
+    a.cset(X5, NE);
+    a.eor(X7, X7, X6);                               // sign and parity come from res ^ ex, which stays the same
+    a.eor(X7, X7, X5);
+    a.str(2, X5, CPU, AT(f) + uint32_t(offsetof(Flags, res)));
+    a.str(2, X7, CPU, AT(f) + uint32_t(offsetof(Flags, ex)));
+    if (in.op.op) { a.clz(X8, x); a.eor_i(X8, X8, 31); } else { a.rbit(X8, x); a.clz(X8, X8); }
+    a.csel(X8, X8, guest(i.reg / 4), NE);
+    put(i.reg, size, X8);
+    nzcv_again(in);
+}
+
+void Compiler::conditional_move(int k) {
+    const Insn& i = insn(k);
+    const Info& in = info_[size_t(k)];
+    const int size = in.op.size;
+    const bool parity = in.op.op >> 1 == 5;
+    if (parity) setcc(in.op.op, in.conv);            // in x4. Changes the other registers, too
+    Gpr x = guest(i.rm / 4);
+    if (in.op.form == ops::INMEM) {
+        const Mem m = operand(k, size, false);
+        a.ldr_index(size, X5, m.base, m.index);
+        x = X5;
+    }
+    Cond c = NE;
+    if (parity) a.cmp_i(X4, 0); else condition(in.op.op, in.conv, c);
+    const Gpr d = guest(i.reg / 4);
+    a.csel(size == 2 ? d : X6, x, d, c);
+    if (size != 2) put(i.reg, size, X6);
+}
+
+void Compiler::exchange(int k) {  // CMPXCHG, XADD
+    const Insn& i = insn(k);
+    const Info& in = info_[size_t(k)];
+    const int size = in.op.size;
+    const bool memory = in.op.form == ops::INMEM;
+    Mem m{};
+    if (memory) {
+        m = operand(k, size, true);
+        a.ldr_index(size, X4, m.base, m.index);
+    } else {
+        a.mov(X4, get(i.rm, size, X4));
+    }
+    const Gpr y = get(i.reg, size, X5);
+    if (in.op.kind == Kind::XADD) {
+        if (y != X5) a.mov(X5, y);
+        compute(ADD, size, X4, X5, false, 0, X8, in);
+        if (memory) a.str_index(size, X8, m.base, m.index); else put(i.rm, size, X8);
+        if (memory || i.rm != i.reg) put(i.reg, size, X4);
+        return;
+    }
+    const Gpr eax = guest(EAX);
+    a.eor(X6, eax, X4);
+    if (size < 2) a.ands_i(ZR, X6, (1u << (8 << size)) - 1); else a.cmp_i(X6, 0);
+    a.csel(X8, y, X4, EQ);
+    a.csel(X5, eax, X4, EQ);
+    compute(CMP, size, eax, X4, false, 0, ZR, in);
+    if (memory) a.str_index(size, X8, m.base, m.index); else put(i.rm, size, X8);
+    if (memory || i.rm != EAX * 4) put(EAX * 4, size, X5);
+}
+
+// The functions of fpu_fast.cpp do the work. If one can't, the interpreter does
+void Compiler::fpu(int k) {
+    const Insn& i = insn(k);
+    Info& in = info_[size_t(k)];
+    if (in.fpu.size) {
+        const bool write = in.fpu.use == FastFpu::WRITES;
+        help(k, j_.at_.ready[write]);                // before the access, which may change the page tables
+        const Gpr off = address(i);
+        if (i.amask == 0xFFFF && in.fpu.size == 3) {  // 8 bytes at the end of 64 KB go on at their beginning
+            a.add_i(X1, off, 7);
+            a.tbnz(X1, 16, in.near);
+        }
+        const Mem m = mem(k, i.seg, off, in.fpu.size, write);
+        if (m.index != X0) a.mov(X0, m.index);
+    }
+    a.mov_i(X1, in.fpu.info);
+    a.add_i(X4, EIP, i.off);
+    load_number(X16, uint64_t(in.fpu.fn));
+    far_call(j_.at_.light[in.live && !in.kills]);
+    a.cbnz(X0, in.slow);
+    if (in.kills) { kind(0); nzcv_again(in); }
 }
 
 void Compiler::string(int k) {  // one element
@@ -866,6 +1115,19 @@ void Compiler::muldiv(int k) {  // 32 bits
         y = get(i.rm, 2, X5);
     }
     const Gpr eax = guest(EAX), edx = guest(EDX);
+    if (in.op.op == 3) {  // IDIV
+        a.cbz(y, in.slow);
+        a.orrx(X4, eax, edx, LSL, 32);
+        a.sbfxx(X5, y, 0, 32);
+        a.sdivx(X6, X4, X5);
+        a.sbfxx(X7, X6, 0, 32);
+        a.eorx(X7, X7, X6);
+        a.cbnzx(X7, in.slow);                // does not fit
+        a.msubx(X4, X6, X5, X4);
+        a.mov(eax, X6);
+        a.mov(edx, X4);
+        return;
+    }
     if (in.op.op == 2) {  // DIV
         a.cmp(edx, y);                       // also right for a division by 0
         a.b(HS, in.slow);
@@ -910,7 +1172,7 @@ bool Compiler::condition(int cc, Conv conv, Cond& c) const {
 
 void Compiler::setcc(int cc, Conv conv) {
     if (cc >> 1 == 5) {
-        far_call(j_.parity_);
+        far_call(j_.at_.parity);
         if (cc & 1) a.mov(X4, X6); else a.eor_i(X4, X6, 1);
         return;
     }
@@ -941,6 +1203,7 @@ void Compiler::branch(int cc, Conv conv, Label& to) {
 // --- ways out of the block
 
 void Compiler::check_target(int k, Gpr target) {
+    if (b_.tag & Cpu::FULL_CODE) return;
     a.ldr(2, X1, CPU, AT(cs_limit));
     a.cmp(X1, target);
     a.b(LO, info_[size_t(k)].slow);
@@ -949,7 +1212,7 @@ void Compiler::check_target(int k, Gpr target) {
 // A jump to a fixed distance, whose target is checked first. Afterwards nothing can go wrong any more.
 void Compiler::jump(int k, const Insn& i) {
     if (flat_code_) {
-        if (in_page(distance(i))) return;  // in the same page, which is inside of the segment
+        if (in_page(distance(i)) || b_.tag & Cpu::FULL_CODE) return;  // the same page is inside of the segment
         add_number(X0, EIP, i.imm, X1);
         return check_target(k, X0);
     }
@@ -984,20 +1247,33 @@ void Compiler::go(int32_t distance) {
     a.b(exits_.back().stub);
 }
 
-// Leaves for the block at EIP, wherever it is.
-void Compiler::lookup() {
+// The place of a linear address in the jump table. Neighbours share a cache line there, as they do in the code.
+static void jump_place(Assembler& a, Gpr d, Gpr la) {
+    static_assert(Jit::kJumps == 1 << 12);
+    a.eor(d, la, la, LSR, 12);
+    a.ubfx(d, d, 2, 12);
+}
+
+// Looks for the block at EIP in the jump table, and leaves for it. `load` loads the address of the table
+template <class Load>
+static void find_next(Assembler& a, bool flat, Label& search, const Load& load) {
     Gpr la = EIP;
-    if (!flat_code_) { a.ldr(2, X0, CPU, seg_at(CS) + uint32_t(offsetof(Segment, base))); a.add(X0, X0, EIP); la = X0; }
+    if (!flat) { a.ldr(2, X0, CPU, seg_at(CS) + uint32_t(offsetof(Segment, base))); a.add(X0, X0, EIP); la = X0; }
     a.ldr(2, X3, CPU, AT(code_stamp));
-    a.eor(X1, la, la, LSR, 10);
-    a.and_i(X1, X1, Jit::kJumps - 1);
-    load_number(X2, uint64_t(j_.jumps_.get()));
+    jump_place(a, X1, la);
+    load(X2);
     a.addx(X1, X2, X1, 4);
     a.ldpx(X4, X5, X1, 0);
     a.orrx(X3, la, X3, LSL, 32);
     a.eorx(X4, X4, X3);
-    a.cbnzx(X4, search_);
+    a.cbnzx(X4, search);
     a.br(X5);
+}
+
+// Leaves for the block at EIP, wherever it is.
+void Compiler::lookup() {
+    if (!wide_) return far(j_.at_.lookup[flat_code_]);
+    find_next(a, flat_code_, search_, [&](Gpr d) { load_number(d, uint64_t(j_.jumps_.get())); });
 }
 
 // --- putting it together
@@ -1100,6 +1376,7 @@ void Compiler::emit(int k) {
             break;
         }
         case Kind::POP_REG: {
+            if (quick_stack(op.size)) { help(k, j_.at_.pop[flat_data_ & Cpu::FLAT_ABOVE ? 1 : 0][i.rm / 4]); break; }
             const Mem m = mem(k, SS, stack_top(0), op.size, false);
             a.ldr_index(op.size, X4, m.base, m.index);
             drop(1u << op.size);
@@ -1118,7 +1395,7 @@ void Compiler::emit(int k) {
         }
         case Kind::IN: case Kind::OUT: port(k); break;
         case Kind::PUSHF:
-            far_call(j_.pushf_);
+            far_call(j_.at_.pushf);
             push(k, X4, op.size);
             break;
         case Kind::POPF: {
@@ -1127,7 +1404,7 @@ void Compiler::emit(int k) {
             drop(1u << op.size);
             a.mov_i(X2, 1u << op.size);
             a.mov_i(X1, op.size == 2 ? F_NT | F_IOPL | F_AC | F_ID : F_NT | F_IOPL);
-            far_call(j_.popf_);
+            far_call(j_.at_.popf);
             a.mov_i(KIND, 0);
             nzcv_again(in);
             break;
@@ -1168,6 +1445,57 @@ void Compiler::emit(int k) {
         }
         case Kind::ROTATE: rotate(k); break;
         case Kind::SHLD: shift_double(k); break;
+        case Kind::SHLD_CL: shift_double_by_cl(k); break;
+        case Kind::BIT: bit(k); break;
+        case Kind::BIT_SCAN: bit_scan(k); break;
+        case Kind::CMOV: conditional_move(k); break;
+        case Kind::CMPXCHG: case Kind::XADD: exchange(k); break;
+        case Kind::POP_MEM: {
+            const Mem from = mem(k, SS, stack_top(0), op.size, false);
+            a.ldr_index(op.size, X4, from.base, from.index);
+            Insn to = i;
+            if (i.base == ESP * 4 || i.index == ESP * 4) to.disp += 1u << op.size;  // an address with ESP means the new one
+            const Mem m = mem(k, i.seg, address(to), op.size, true);
+            a.str_index(op.size, X4, m.base, m.index);
+            drop(1u << op.size);
+            break;
+        }
+        case Kind::LAHF:
+            far_call(j_.at_.pushf);
+            put(1, 0, X4);
+            break;
+        case Kind::SAHF:
+            settle();
+            a.ldr(2, X6, CPU, AT(f) + uint32_t(offsetof(Flags, cv)));
+            a.ubfx(X4, guest(EAX), 8, 8);
+            a.eor(X6, X6, X6, LSL, 1);                // the overflow flag stays. The others as in `popf` in common()
+            a.ubfx(X7, X4, 0, 1);
+            a.eor(X6, X7, X6, LSR, 31);
+            a.lsl_i(X7, X7, 31);
+            a.orr(X7, X7, X6, LSL, 30);               // cv
+            a.ubfx(X5, X4, 6, 1);
+            a.ubfx(X1, X4, 2, 1);
+            a.eor(X1, X1, X5);
+            a.ubfx(X3, X4, 7, 1);
+            a.orr(X1, X1, X3, LSL, 31);               // ex
+            a.eor_i(X5, X5, 1);                       // res
+            a.and_i(X0, X4, F_AF);                    // cin
+            a.stp(X5, X7, CPU, int(AT(f)));
+            a.stp(X0, X1, CPU, int(AT(f)) + 8);
+            nzcv_again(in);
+            break;
+        case Kind::FPU: fpu(k); break;
+        case Kind::FPU_AX:
+            a.ldr(2, X0, CPU, AT(cr0));
+            static_assert(CR0_EM == 4 && CR0_TS == 8);
+            a.and_i(X0, X0, CR0_EM | CR0_TS);
+            a.cbnz(X0, in.slow);
+            a.ldr(1, X4, CPU, AT(fpu) + uint32_t(offsetof(Fpu, status)));
+            a.ldr(0, X5, CPU, AT(fpu) + uint32_t(offsetof(Fpu, top)));
+            a.orr(X4, X4, X5, LSL, 11);
+            put(EAX * 4, 1, X4);
+            break;
+        case Kind::FPU_WAIT: help(k, j_.at_.ready[0]); break;
         case Kind::CARRY:
             settle();
             a.ldr(2, X6, CPU, AT(f) + uint32_t(offsetof(Flags, cv)));
@@ -1264,7 +1592,7 @@ void Compiler::emit(int k) {
         case Kind::JCC: {
             Label taken;
             if (op.op >> 1 == 5) {
-                far_call(j_.parity_);
+                far_call(j_.at_.parity);
                 if (op.op & 1) a.cbnz(X6, taken); else a.cbz(X6, taken);
             } else {
                 branch(op.op, in.conv, taken);
@@ -1323,6 +1651,11 @@ void Compiler::emit(int k) {
             break;
         }
         case Kind::RET: {
+            if (quick_stack(op.size) && flat_code_) {
+                if (i.imm) a.mov_i(X4, 4 + i.imm);
+                help(k, j_.at_.ret[flat_data_ & Cpu::FLAT_ABOVE ? 1 : 0][i.imm ? 1 : 0]);
+                break;
+            }
             const Mem m = mem(k, SS, stack_top(0), op.size, false);
             a.ldr_index(op.size, X5, m.base, m.index);
             check_target(k, X5);
@@ -1339,13 +1672,15 @@ void Compiler::emit(int k) {
 void Compiler::entry(int k) {
     Info& in = info_[size_t(k)];
     a.bind(in.entry);
-    far_call(j_.reload_);
-    if (in.live_before) far_call(in.conv == Conv::ADD ? j_.nzcv_add_ : j_.nzcv_sub_);
+    far_call(j_.at_.reload);
+    if (in.live_before) far_call(in.conv == Conv::ADD ? j_.at_.nzcv_add : j_.at_.nzcv_sub);
 }
 
 void Compiler::run() {
     read_block();
     plan_flags();
+    const Info& end = info_[size_t(n_ - 1)];
+    if ((end.op.kind == Kind::JCC || end.op.kind == Kind::LOOP || end.op.kind == Kind::JMP) && !distance(insn(n_ - 1)) && j_.mode == Jit::AUTO) wide_ = true;  // a loop
 
     // The entrance for other blocks
     if (!flat_code_) {
@@ -1384,11 +1719,14 @@ void Compiler::run() {
     const bool jumps = last.op.kind >= Kind::JCC && last.op.kind <= Kind::LOOP && last.op.kind != Kind::SETCC;
     if (reachable && !jumps) go(b_.bytes);
 
-    if (leave_.used()) { a.bind(leave_); far(j_.leave_); }
+    if (leave_.used()) { a.bind(leave_); far(j_.at_.leave); }
     for (int k = 0; k < n_; k++) {
         Info& in = info_[size_t(k)];
         if (in.near.used()) { a.bind(in.near); a.b(in.slow); }
     }
+
+    const size_t mark = a.code.size();
+    if (!helped_.empty()) { a.word(0); a.word(0); }  // no instruction. Behind it: how far it is to the table that `failed` in common() needs
 
     // --- rare ways
     a.in_rare = true;
@@ -1400,41 +1738,46 @@ void Compiler::run() {
         load_number(X16, fn);
         load_number(X1, uint64_t(&b_.insns[k]));
         a.mov_i(X2, uint32_t(offsetof(Block, insns) + size_t(k) * sizeof(Insn)));
-        far(j_.out_);
+        far(j_.at_.out);
     };
     if (flags_first.used()) {  // the flags go to Cpu::f and come back from there
         a.bind(flags_first);
         settle();
-        far_call(j_.nzcv_sub_);
+        far_call(j_.at_.nzcv_sub);
         a.b(flags_ready);
     }
     for (Guard& g : guards_) {
         a.bind(g.at);
-        if (g.write && g.size < 3) {
+        if (g.write && g.size < 4) {
             a.mov(X3, g.la);
-            far_call(j_.guarded_[g.size]);
+            far_call(j_.at_.guarded[g.size]);
             a.cbz(X3, g.back);
         }
         a.mov(X3, g.la);
         a.mov_i(X1, 1u << g.size | (g.write ? 256 : 0));
-        far_call(j_.refill_);
+        far_call(j_.at_.refill);
         a.cbnzx(X2, g.back);
         a.b(info_[size_t(g.k)].slow);
     }
     for (int k = 0; k < n_; k++) {
         Info& in = info_[size_t(k)];
-        if (!in.slow.used()) continue;
+        if (!in.slow.used() && !in.helped) continue;
         a.bind(in.slow);
         hand_over(uint64_t(handler(k)), k);
+    }
+    if (!helped_.empty()) {
+        const int32_t behind = a.code_begin + int32_t(mark) + 1;
+        a.code[mark + 1] = uint32_t(a.here() - behind);
+        for (const Helped& h : helped_) a.word(uint32_t(behind - h.back) | uint32_t(a.here() + 1 - info_[size_t(h.k)].slow.at) << 16);
     }
     for (Exit& e : exits_) {
         a.bind(e.stub);
         e.link->site = e.site;
         e.link->stub = uint32_t(e.stub.at);
         load_number(X1, uint64_t(e.link));
-        far(j_.link_);
+        far(j_.at_.link);
     }
-    if (search_.used()) { a.bind(search_); far(j_.search_); }
+    if (search_.used()) { a.bind(search_); far(j_.at_.search); }
     if (a.here() & 1) a.word(0);
     for (auto& [label, v] : numbers_) {
         a.bind(label);
@@ -1452,6 +1795,7 @@ void Compiler::run() {
     }
     b_.code = j_.address(j_.often_);
     b_.runs = 0;
+    if (wide_) j_.wide_blocks++;
     j_.often_ += uint32_t(a.code.size());
     j_.rare_ += uint32_t(a.rare.size());
     j_.blocks++;
@@ -1470,8 +1814,8 @@ static void go_on(Cpu& c, const Insn* i) {
     [[clang::musttail]] return n->fn(c, n);
 }
 
-Compiler::Common Compiler::common(Assembler& a, const Jit& j, const Cpu& c) {
-    Common p{};
+Jit::Common Compiler::common(Assembler& a, const Jit& j, const Cpu& c) {
+    Jit::Common p{};
     const auto number = [&](Gpr d, uint64_t v) {
         Label at, behind;
         a.ldrx_literal(d, at);
@@ -1532,6 +1876,16 @@ Compiler::Common Compiler::common(Assembler& a, const Jit& j, const Cpu& c) {
     number(X16, uint64_t(&dispatch));
     a.b(save);
 
+    // stale: the code of this block has been forgotten, but the jump table led here
+    p.stale = uint32_t(a.here());
+    a.ldr(2, X0, CPU, seg_at(CS) + uint32_t(offsetof(Segment, base)));
+    a.add(X0, X0, EIP);
+    jump_place(a, X4, X0);
+    number(X2, uint64_t(j.jumps_.get()));
+    a.addx(X2, X2, X4, 4);
+    a.str(3, ZR, X2, 0);
+    a.b(leave);
+
     p.link = uint32_t(a.here());
     number(X16, uint64_t(&go_on));
     a.b(save);
@@ -1561,8 +1915,7 @@ Compiler::Common Compiler::common(Assembler& a, const Jit& j, const Cpu& c) {
     a.b(LO, leave);
     // Maybe it is there, but from before the last flush of the TLB. See Cpu::CodePage
     Label look, found;
-    a.eor(X4, X0, X0, LSR, 10);
-    a.and_i(X4, X4, Jit::kJumps - 1);
+    jump_place(a, X4, X0);
     number(X2, uint64_t(j.jumps_.get()));
     a.addx(X2, X2, X4, 4);
     a.ldpx(X6, X7, X2, 0);
@@ -1590,7 +1943,7 @@ Compiler::Common Compiler::common(Assembler& a, const Jit& j, const Cpu& c) {
     number(X6, uint64_t(c.table.p_));
     a.orrx(X3, X3, X5, LSL, 32);
     a.addx(X16, X6, X4, 4);
-    a.ldpx(X7, X8, X16, 0);           // phys and tag, block
+    a.ldpx(X7, X8, X16, 0);           // phys and tag, block and code
     a.eorx(X7, X7, X3);
     a.cbzx(X7, found);
     a.eor_i(X4, X4, 1);
@@ -1599,15 +1952,15 @@ Compiler::Common Compiler::common(Assembler& a, const Jit& j, const Cpu& c) {
     a.eorx(X7, X7, X3);
     a.cbnzx(X7, leave);
     a.bind(found);
-    a.ldr(3, X1, X8, uint32_t(offsetof(Block, code)));
-    a.adr(X2, leave);                 // Jit::not_compiled()
-    a.subx(X2, X1, X2);
-    a.cbzx(X2, leave);
+    a.lsrx_i(X8, X8, 32);             // Entry::code
+    a.cbz(X8, leave);
+    Label begin;
+    begin.at = 0;
+    a.adr(X1, begin);
+    a.addx(X1, X1, X8, 2);
     a.ldr(2, X3, CPU, AT(code_stamp));
     a.orrx(X3, X0, X3, LSL, 32);
-    a.eor(X4, X0, X0, LSR, 10);
-    a.and_i(X4, X4, Jit::kJumps - 1);
-    a.str(2, X4, X8, uint32_t(offsetof(Block, runs)));
+    jump_place(a, X4, X0);
     number(X2, uint64_t(j.jumps_.get()));
     a.addx(X2, X2, X4, 4);
     a.stpx(X3, X1, X2, 0);
@@ -1677,7 +2030,7 @@ Compiler::Common Compiler::common(Assembler& a, const Jit& j, const Cpu& c) {
     a.ret();
 
     // guarded: TlbSet::find_guarded() for the address in x3. x3 = 0 if the write is allowed, and then x2 = addend
-    for (int size = 0; size < 3; size++) {
+    for (int size = 0; size < 4; size++) {
         static_assert(sizeof(GuardedTlb) == 32 && offsetof(GuardedTlb, page) == offsetof(GuardedTlb, addend) + 8 && offsetof(TlbSet, guarded) == offsetof(TlbSet, write) + 4096);
         while (a.here() & 3) a.word(0);
         p.guarded[size] = uint32_t(a.here());
@@ -1703,6 +2056,193 @@ Compiler::Common Compiler::common(Assembler& a, const Jit& j, const Cpu& c) {
         a.mov_i(X3, 1);
         a.ret();
     }
+
+    // --- memory accesses of code that is not written out. Like Compiler::mem(): offset in x0, then the address is in x0, and the addend in
+    // x2. Changes x1, x3, x6 and x7, but not NZCV. If the interpreter has to do it, they don't return to the block, but go to `failed`
+    const auto call_piece = [&](uint32_t to) { a.word(Assembler::encode_b(int64_t(to) - a.here()) | 0x80000000); };
+    uint32_t missed[2][4];  // not in the normal table. x2 = 0 if the access failed
+    for (int write = 0; write < 2; write++) {
+        for (int size = 0; size < 4; size++) {
+            Label good;
+            missed[write][size] = uint32_t(a.here());
+            a.str(3, X30, SP, kPieceSlot);
+            a.mov(X3, X0);
+            if (write) {
+                call_piece(p.guarded[size]);
+                a.cbz(X3, good);
+                a.mov(X3, X0);
+            }
+            a.mov_i(X1, 1u << size | uint32_t(write) << 8);
+            call_piece(p.refill);
+            a.bind(good);
+            a.ldr(3, X30, SP, kPieceSlot);
+            a.ret();
+        }
+    }
+    // failed: x30 is a place in the block. Behind the code of the block there is a word that is no instruction, and then the distance to
+    // a table with two numbers for each access: how far its x30 is from there, and where the interpreter takes over
+    while (a.here() & 3) a.word(0);
+    Label failed, scan, compare;
+    a.bind(failed);
+    a.movx(X1, X30);
+    a.bind(scan);
+    a.ldr(2, X2, X1, 0);
+    a.addx_i(X1, X1, 4);
+    a.lsr_i(X3, X2, 16);
+    a.cbnz(X3, scan);
+    a.ldr(2, X2, X1, 0);
+    a.sbfxx(X2, X2, 0, 32);
+    a.addx(X4, X1, X2, 2);
+    a.subx(X5, X1, X30);
+    a.lsrx_i(X5, X5, 2);
+    a.bind(compare);
+    a.ldr(2, X6, X4, 0);
+    a.addx_i(X4, X4, 4);
+    a.ubfx(X7, X6, 0, 16);
+    a.eor(X7, X7, X5);
+    a.cbnz(X7, compare);
+    a.lsr_i(X6, X6, 16);
+    a.subx(X4, X4, X6, 2);
+    a.br(X4);
+
+    const auto above = [&](Gpr la, int seg, bool write) {
+        a.ldr(3, X1, CPU, seg_at(seg) + uint32_t(write ? offsetof(Segment, writable) : offsetof(Segment, readable)));
+        a.subx(X1, la, X1);
+        a.tbnz(X1, 63, failed);
+    };
+    // Finds the page, and then does `then`
+    const auto access = [&](Gpr la, int size, bool write, const auto& then) {
+        Label miss, back;
+        a.ubfx(X1, la, 12, 8);
+        a.addx(X1, write ? WRITES : READS, X1, 4);
+        a.ldpx(X1, X2, X1, 0);
+        Gpr end = la;
+        if (size) { a.add_i(X3, la, (1u << size) - 1); end = X3; }
+        a.eor(X1, X1, end, LSR, 12);
+        a.cbnz(X1, miss);
+        a.bind(back);
+        then();
+        a.bind(miss);
+        if (la != X0) a.mov(X0, la);
+        a.str(3, X30, SP, kMissSlot);
+        call_piece(missed[write][size]);
+        a.ldr(3, X30, SP, kMissSlot);
+        a.cbnzx(X2, back);
+        a.b(failed);
+    };
+    for (int kind = 0; kind < 1 + 2 * SEG_COUNT; kind++) {
+        const int seg = kind ? (kind - 1) % SEG_COUNT : 0;
+        for (int write = 0; write < 2; write++) {
+            for (int size = 0; size < 4; size++) {
+                while (a.here() & 3) a.word(0);
+                p.mem[kind][write][size] = uint32_t(a.here());
+                const int last = (1 << size) - 1;
+                if (kind > SEG_COUNT) {  // the same checks as in Compiler::mem()
+                    a.ldpx(X1, X3, CPU, int(seg_at(seg) + uint32_t(write ? offsetof(Segment, writable) : offsetof(Segment, readable))));
+                    a.subx(X1, X0, X1);
+                    if (last) a.subx_i(X3, X3, uint32_t(last));
+                    a.subx(X3, X3, X1);
+                    a.orrx(X1, X1, X3);
+                    a.tbnz(X1, 63, failed);
+                    a.ldr(2, X1, CPU, seg_at(seg) + uint32_t(offsetof(Segment, base)));
+                    a.add(X0, X0, X1);
+                } else if (kind) {
+                    above(X0, seg, write);
+                }
+                access(X0, size, write, [&] { a.ret(); });
+            }
+        }
+    }
+    // ready: may an x87 instruction with a memory operand run now? If not, the interpreter does what is necessary. The second one is for
+    // stores: after an exception that is not masked they don't write, so all must be masked. Changes x1 and x3
+    for (int store = 0; store < 2; store++) {
+        static_assert(offsetof(Fpu, status) == offsetof(Fpu, control) + 2 && Fpu::ERROR == 1 << 7 && Fpu::EXCEPTIONS == 0x3F);
+        while (a.here() & 3) a.word(0);
+        p.ready[store] = uint32_t(a.here());
+        a.ldr(2, X1, CPU, AT(cr0));
+        a.ldr(2, X3, CPU, AT(fpu) + uint32_t(offsetof(Fpu, control)));
+        a.and_i(X1, X1, CR0_EM | CR0_TS);
+        a.bfxil(X1, X3, 23, 1);
+        if (store) {
+            a.eor_i(X3, X3, Fpu::EXCEPTIONS);
+            a.and_i(X3, X3, Fpu::EXCEPTIONS);
+            a.orr(X1, X1, X3);
+        }
+        a.cbnz(X1, failed);
+        a.ret();
+    }
+    // light: a function of fpu_fast.cpp, in x16. x0: address of the operand, x2: addend for it, x1 and x4: more arguments. Result in x0.
+    // The second one also saves NZCV
+    for (int flags = 0; flags < 2; flags++) {
+        while (a.here() & 3) a.word(0);
+        p.light[flags] = uint32_t(a.here());
+        if (flags) a.mrs_nzcv(X5);
+        a.addx(X2, X2, X0);
+        a.mov(X3, X0);
+        a.stpx(X30, X5, SP, kRefillSlot);
+        a.stpx(EIP, BUDGET, SP, kRefillSlot + 16);
+        a.stp(FA, FB, SP, kRefillSlot + 32);
+        a.stp(FR, KIND, SP, kRefillSlot + 40);
+        a.movx(X0, CPU);
+        a.blr(X16);
+        a.ldpx(X30, X5, SP, kRefillSlot);
+        a.ldpx(EIP, BUDGET, SP, kRefillSlot + 16);
+        a.ldp(FA, FB, SP, kRefillSlot + 32);
+        a.ldp(FR, KIND, SP, kRefillSlot + 40);
+        a.addx_i(WRITES, READS, uint32_t(offsetof(TlbSet, write)));
+        if (flags) a.msr_nzcv(X5);
+        a.ret();
+    }
+    // Whole instructions: PUSH of a register, or of x4, POP of a register, and RET, which drops x4 bytes if that is not just the address.
+    // For a 32-bit stack in a flat segment
+    Label search_flat, search_based;
+    const auto load_table = [&](Gpr d) { number(d, uint64_t(j.jumps_.get())); };
+    for (int kind = 0; kind < 2; kind++) {
+        for (int n = 0; n < 9; n++) {
+            while (a.here() & 3) a.word(0);
+            p.push[kind][n] = uint32_t(a.here());
+            a.sub_i(X0, guest(ESP), 4);
+            if (kind) above(X0, SS, true);
+            access(X0, 2, true, [&] {
+                a.str_index(2, n == 8 ? X4 : guest(n), X2, X0);
+                a.mov(guest(ESP), X0);
+                a.ret();
+            });
+        }
+        for (int n = 0; n < 8; n++) {
+            while (a.here() & 3) a.word(0);
+            p.pop[kind][n] = uint32_t(a.here());
+            if (kind) above(guest(ESP), SS, false);
+            access(guest(ESP), 2, false, [&] {
+                a.ldr_index(2, X3, X2, guest(ESP));
+                a.add_i(guest(ESP), guest(ESP), 4);
+                a.mov(guest(n), X3);
+                a.ret();
+            });
+        }
+        for (int more = 0; more < 2; more++) {
+            while (a.here() & 3) a.word(0);
+            p.ret[kind][more] = uint32_t(a.here());
+            if (kind) above(guest(ESP), SS, false);
+            access(guest(ESP), 2, false, [&] {
+                a.ldr_index(2, X5, X2, guest(ESP));
+                a.ldr(2, X1, CPU, AT(cs_limit));
+                a.cmp(X1, X5);
+                a.b(LO, failed);
+                if (more) a.add(guest(ESP), guest(ESP), X4); else a.add_i(guest(ESP), guest(ESP), 4);
+                a.mov(EIP, X5);
+                find_next(a, true, search_flat, load_table);
+            });
+        }
+    }
+    for (bool flat : {false, true}) {
+        while (a.here() & 3) a.word(0);
+        p.lookup[flat] = uint32_t(a.here());
+        find_next(a, flat, flat ? search_flat : search_based, load_table);
+    }
+    a.bind(search_flat);
+    a.bind(search_based);
+    a.word(Assembler::encode_b(int64_t(p.search) - a.here()));
 
     // settle: brings the flags to Cpu::f. Changes x0 to x8, x16 and NZCV
     const auto settle = [&] {
@@ -1918,24 +2458,11 @@ Jit::~Jit() {
 
 void Jit::prepare(Cpu& c) {
     Assembler a;
-    const Compiler::Common p = Compiler::common(a, *this, c);
+    const Common p = Compiler::common(a, *this, c);
     write(0, a.code);
-    out_ = p.out;
-    leave_ = p.leave;
-    link_ = p.link;
-    reload_ = p.reload;
-    call_ = p.call;
-    refill_ = p.refill;
-    search_ = p.search;
-    settle_ = p.settle;
-    parity_ = p.parity;
-    pushf_ = p.pushf;
-    popf_ = p.popf;
-    std::copy_n(p.guarded, 3, guarded_);
-    nzcv_sub_ = p.nzcv_sub;
-    nzcv_add_ = p.nzcv_add;
+    at_ = p;
     enter_ = reinterpret_cast<decltype(enter_)>(uintptr_t(address(p.enter)));
-    not_compiled_ = address(leave_);
+    not_compiled_ = address(at_.leave);
     begin_ = uint32_t(a.code.size());
     flush();
     flushes = 0;
@@ -1966,6 +2493,19 @@ bool Jit::compile(Block& b) {
     return true;
 }
 
+uint32_t Jit::place(const Block& b) const { return b.code == not_compiled_ ? 0 : uint32_t(static_cast<const uint32_t*>(b.code) - run_); }
+
+static uint64_t hot_key(const Block& b) { return uint64_t(b.tag % Cpu::GENERATION + 1) << 32 | b.phys; }
+bool Jit::wide(const Block& b) const { return mode == WIDE || (mode == AUTO && hot_[(b.phys ^ b.phys >> 10) % kHot] == hot_key(b)); }
+bool Jit::seen(Block& b) {
+    samples_++;
+    if (mode != AUTO || wide(b)) return false;
+    const bool often = b.runs && samples_ - b.runs < kOften;
+    b.runs = samples_;
+    if (often) hot_[(b.phys ^ b.phys >> 10) % kHot] = hot_key(b);
+    return often;
+}
+
 void Jit::patch(uint32_t at, uint32_t word) {
     write_[at] = word;
     char* const run = reinterpret_cast<char*>(const_cast<uint32_t*>(run_ + at));
@@ -1992,8 +2532,7 @@ void Jit::drop(Block& b) {
     if (b.code == not_compiled_) return;
     // Whoever still has the address of its code finds the way out there
     const uint32_t at = uint32_t(static_cast<const uint32_t*>(b.code) - run_);
-    patch(at, a64::Assembler::encode_b(int64_t(leave_) - int64_t(at)));
-    if (Jump& jump = jumps_[b.runs]; jump.code == b.code) jump = {};
+    patch(at, a64::Assembler::encode_b(int64_t(at_.stale) - int64_t(at)));
 }
 
 void Jit::flush() {

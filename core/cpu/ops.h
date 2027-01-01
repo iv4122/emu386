@@ -49,5 +49,14 @@ extern const Handler verify[2][2];          // VERR VERW [place]
 extern const Handler look[2][2][2], arpl[2];                // LAR LSL [place][size - 1]
 extern const Handler cache, invlpg, cmpxchg8b, cpuid, rdtsc, rdmsr, wrmsr;
 extern const Handler cmpxchg[2][3], xadd[2][3], bswap;     // [place][size]
+extern const Handler cmov[16][2][2];        // [condition][place][size - 1]
+extern const Handler rdpmc, sysenter, sysexit;
+
+// simd.cpp. Null: there is no such instruction
+Handler mmx(int opcode, int place);
+Handler mmx_shift(int opcode);              // the one of the same instruction with the count in a register
+Handler sse(int opcode, bool scalar, int place);
+extern const Handler movd_to[2], movd_from[2], movq_store[2], pshufw[2], pinsrw[2];  // [place]
+extern const Handler pextrw, pmovmskb, maskmovq, emms, fxsave, fxrstor, ldmxcsr, stmxcsr;
 
 }  // namespace emu::ops

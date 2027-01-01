@@ -41,16 +41,24 @@ public:
     void flush();
     void forget_jumps();
     bool full() const { return full_; }
+    uint32_t place(const Block& b) const;  // of its code, in words. 0: none
     const void* not_compiled() const { return not_compiled_; }  // for Block::code
+    static constexpr uint32_t kJumps = 4096;  // places in the jump table
 
-    uint32_t after = 32;                 // compile a block when it has run this often
-    uint64_t blocks = 0, instructions = 0, left_to_handlers = 0, flushes = 0, linked = 0;  // statistics
+    uint32_t after = 12;                 // compile a block when it has run this often
+    // Code for a block can be written out, which is faster if it runs all the time. Or it can use common pieces for its memory accesses,
+    // which makes it much smaller. That matters more when a system starts: most code then comes from outside of the processor's caches.
+    // AUTO: the second way, until a block is seen twice within a short time by someone who looks now and then.
+    enum Mode { AUTO, SMALL, WIDE } mode = AUTO;
+    bool seen(Block& b);                 // this block was about to run at a random moment. True: forget it, and it will be written out
+    uint64_t blocks = 0, instructions = 0, left_to_handlers = 0, wide_blocks = 0, flushes = 0, linked = 0;  // statistics
     size_t used() const { return bytes_; }
 
 private:
     friend class Compiler;
     Jit();
     void prepare(Cpu& c);
+    bool wide(const Block& b) const;
     void patch(uint32_t at, uint32_t word);
     void write(uint32_t at, const std::vector<uint32_t>& code);
     const void* address(uint32_t at) const { return run_ + at; }
@@ -67,10 +75,17 @@ private:
     bool full_ = false;
     void (*enter_)(Cpu&, const Insn*, void (*)(Cpu&, const Insn*)) = nullptr;
     const void* not_compiled_ = nullptr;
-    uint32_t out_ = 0, leave_ = 0, link_ = 0, reload_ = 0, call_ = 0, refill_ = 0, search_ = 0, settle_ = 0, parity_ = 0, pushf_ = 0, popf_ = 0, guarded_[3] = {}, nzcv_sub_ = 0, nzcv_add_ = 0;  // common pieces of code
+    // Common pieces of code, and where they are
+    struct Common {
+        uint32_t out, leave, link, reload, call, refill, search, guarded[4], nzcv_sub, nzcv_add, enter, settle, parity, pushf, popf, stale, ready[2], light[2];
+        uint32_t mem[13][2][4];  // [0: flat, 1 + s: segment s, which must be Segment::ABOVE, 7 + s: any kind][write][size]
+        uint32_t push[2][9], pop[2][8], ret[2][2], lookup[2];
+    } at_{};
+    static constexpr uint32_t kHot = 1024, kOften = 200;
+    uint64_t hot_[kHot] = {};            // blocks that were seen often
+    uint32_t samples_ = 0;
     // Where compiled code for an address is, for jumps whose target is not known in advance. Key: linear address, and Cpu::code_stamp above it
     struct Jump { uint64_t key; const void* code; };
-    static constexpr uint32_t kJumps = 1024;
     std::unique_ptr<Jump[]> jumps_;
     struct Work;                         // what Compiler needs, kept so that it does not ask for memory all the time
     std::unique_ptr<Work> work_;

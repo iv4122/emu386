@@ -28,6 +28,7 @@ public:
     void state(StateIo& s);
     void attach(int slot, int function, PciDevice* d) { devices_[slot * 8 + function] = d; }
     void set_irq(int slot, int pin, bool level);  // pin 0 = INTA#
+    void set_system_irq(bool level) { system_irq_ = level; route(); }  // ACPI: always interrupt 9, which cards on the bus may use too
     uint32_t io_read(uint16_t port, int size) override;
     void io_write(uint16_t port, uint32_t value, int size) override;
     bool wide(uint16_t port) const override { return port == 0xCF8; }
@@ -54,6 +55,7 @@ private:
     uint8_t reset_control_ = 0;
     uint32_t lines_[4] = {};     // one bit per slot for each of the four interrupt lines
     uint16_t raised_ = 0;        // interrupts currently raised at the PIC
+    bool system_irq_ = false;    // belongs to the state of the power management
 };
 
 }  // namespace emu

@@ -2,7 +2,8 @@
 
 For the emulator described in `PLAN.md`. Written 2026-12-30.
 
-**These are estimates.** Nothing is built yet, so the limits are scaled from the speed targets in the plan. They get corrected with real measurements in M0 (speed test), M7 (JIT) and M11 (faster JIT).
+**These are mostly estimates.** Only the test phone has been measured (last in M11, 2027-01-01), all others are compared with it by their benchmark scores.
+On the test phone Windows 98 runs well: its desktop is there after 6.5 to 8.4 seconds. The rows for Windows 2000 and XP get real numbers in M12 and M13.
 
 ## 1. Required for everything
 

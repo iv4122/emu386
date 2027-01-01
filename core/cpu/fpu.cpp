@@ -111,6 +111,11 @@ struct Op {
     void write16(uint32_t n, uint16_t v) { c.write<uint16_t>(i, i->seg, at(n), v); }
     void write32(uint32_t n, uint32_t v) { c.write<uint32_t>(i, i->seg, at(n), v); }
     void write64(uint32_t n, uint64_t v) { write32(n, uint32_t(v)); write32(n + 4, uint32_t(v >> 32)); }
+    void store64(uint64_t v) {  // all of it or nothing
+        if (EMU_LIKELY(offset <= i->amask - 7)) return c.write_wide<uint64_t>(i, i->seg, offset, v);
+        check(8);
+        write64(0, v);
+    }
     void write80(uint32_t n, F80 v) { write64(n, v.m); write16(n + 8, v.se); }
 
     // --- groups of instructions
@@ -152,6 +157,27 @@ struct Op {
         }
         while (pops--) pop();
     }
+    // FCOMI and so on: the result goes to the flags of the CPU. Measured: C1 changes only if a register is empty
+    void compare_to_flags(int n, bool quiet, bool pop_after) {
+        f80::Order o = f80::UNORDERED;
+        bool go_on;
+        if (empty(0) || empty(n)) go_on = stack_fault(false);
+        else {
+            o = f80::compare(st(0), st(n), quiet, e);
+            const bool c1 = f.status & Fpu::C1;
+            go_on = raise();
+            set_c1(c1);
+        }
+        c.f.set(o == f80::GREATER ? 0 : o == f80::LESS ? F_CF : o == f80::EQUAL ? F_ZF : F_CF | F_PF | F_ZF);  // in any case
+        if (go_on && pop_after) pop();
+    }
+    void move_if(int n, bool condition) {  // FCMOVcc
+        if (empty(0) || empty(n)) {
+            if (stack_fault(false)) set(0, f80::kIndefinite);
+            return;
+        }
+        if (condition) st(0) = st(n);
+    }
     void memory_operand(int op, F80 b) {
         if (op == COM || op == COMP) compare(b, false, op == COMP);
         else arithmetic(op, 0, b, false);
@@ -172,13 +198,13 @@ struct Op {
     }
     template <int Bits> void store_float(bool pop_after) {
         store<uint64_t>(Bits == 32 ? 0xFFC00000 : 0xFFF8000000000000, pop_after, [](F80 a, Env& env) { return f80::to_format(a, Bits, env); },
-                        [&](uint64_t v) { if (Bits == 32) write32(0, uint32_t(v)); else { check(8); write64(0, v); } });
+                        [&](uint64_t v) { if (Bits == 32) write32(0, uint32_t(v)); else store64(v); });
     }
     template <int Bits> void store_integer(bool pop_after) {
         store<int64_t>(int64_t(~0ull << (Bits - 1)), pop_after, [](F80 a, Env& env) { return f80::to_integer(a, Bits, env); }, [&](int64_t v) {
             if (Bits == 16) write16(0, uint16_t(v));
             else if (Bits == 32) write32(0, uint32_t(v));
-            else { check(8); write64(0, uint64_t(v)); }
+            else store64(uint64_t(v));
         });
     }
     struct Decimal { uint8_t b[10]; };
@@ -451,6 +477,13 @@ bool Op::registers() {
         case 0x0E: case 0x0F: function(i->imm & 15); return true;
 
         case 0x15: if (n != 1) return false; compare(st(1), empty(1), 2, true); return true;
+        case 0x10 ... 0x13: case 0x18 ... 0x1B: case 0x1D: case 0x1E: case 0x3D: case 0x3E: {
+            if (c.model < Model::PentiumIII) return false;
+            if (sub >= 4) { compare_to_flags(n, sub == 5, op == 7); return true; }
+            const bool yes = sub == 0 ? c.f.cf() : sub == 1 ? c.f.zf() : sub == 2 ? c.f.cf() || c.f.zf() : c.f.pf();
+            move_if(n, yes != (op == 3));
+            return true;
+        }
         case 0x1C:
             switch (n) {
                 case 0: case 1: case 4: return true;  // FENI FDISI FSETPM: from the 8087 and 287, do nothing

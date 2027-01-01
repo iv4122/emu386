@@ -1,49 +1,8 @@
 // What each instruction does. See cpu.h for the rules handlers must follow.
-#include "ops.h"
-
-#include <type_traits>
+#include "handler.h"
 
 namespace emu {
 namespace {
-
-using u8 = uint8_t;
-using u16 = uint16_t;
-using u32 = uint32_t;
-using u64 = uint64_t;
-template <class T> using S = std::make_signed_t<T>;
-template <class T> constexpr int kBits = int(sizeof(T)) * 8;
-template <class T> using Wide = std::conditional_t<sizeof(T) == 1, u16, std::conditional_t<sizeof(T) == 2, u32, u64>>;
-
-#define H(name) void name(Cpu& c, const Insn* i)
-#define ALWAYS __attribute__((always_inline))
-#define NEXT [[clang::musttail]] return i[1].fn(c, i + 1)
-#define DISPATCH                                                               \
-    do {                                                                       \
-        if (const Insn* n_ = c.lookup(); EMU_LIKELY(n_ != nullptr)) {          \
-            [[clang::musttail]] return n_->fn(c, n_);                          \
-        }                                                                      \
-        [[clang::musttail]] return dispatch(c, i);                             \
-    } while (0)
-// A handler that does not go to the next instruction must be the last of its block (`ends` in decode.cpp), otherwise
-// run() counts instructions that never ran.
-#define END_BLOCK do { c.eip = next_eip(c, i); DISPATCH; } while (0)  // for instructions after which run() may have work
-
-// --- helpers
-
-template <class T> EMU_INLINE T get(const Cpu& c, u8 off) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const char*>(c.r) + off, sizeof v);
-    return v;
-}
-template <class T> EMU_INLINE void put(Cpu& c, u8 off, T v) { std::memcpy(reinterpret_cast<char*>(c.r) + off, &v, sizeof v); }
-template <class T> EMU_INLINE T acc(const Cpu& c) { return T(c.r[EAX]); }
-template <class T> EMU_INLINE void set_acc(Cpu& c, T v) { put<T>(c, EAX * 4, v); }
-
-EMU_INLINE u32 address(const Cpu& c, const Insn* i) {
-    return (get<u32>(c, i->base) + (get<u32>(c, i->index) << i->scale) + i->disp) & i->amask;
-}
-EMU_INLINE u32 next_eip(const Cpu& c, const Insn* i) { return c.eip + i->off + i->len; }
-EMU_INLINE u32 merge(u32 old, u32 v, u32 mask) { return (old & ~mask) | (v & mask); }
 
 template <class T> EMU_INLINE u32 sx(T v) { return u32(int32_t(S<T>(v))); }
 template <class T> EMU_INLINE bool msb(T v) { return v >> (kBits<T> - 1) & 1; }
@@ -996,10 +955,7 @@ H(h_mov_to_ctl) {
     else if (i->aux == 0) c.set_cr0(i, v);
     else if (i->aux == 2) c.cr2 = v;
     else if (i->aux == 4) c.set_cr4(i, v);
-    else {
-        c.cr3 = v;
-        c.flush_tlb();
-    }
+    else c.set_cr3(i, v);
     END_BLOCK;
 }
 
@@ -1045,17 +1001,26 @@ H(h_cmpxchg8b) {
     NEXT;
 }
 H(h_cpuid) {
-    enum : u32 { FPU = 1, DE = 1 << 2, PSE = 1 << 3, TSC = 1 << 4, MSR = 1 << 5, MCE = 1 << 7, CX8 = 1 << 8 };
-    const u32 leaf = c.r[EAX];
+    enum : u32 { FPU = 1, DE = 1 << 2, PSE = 1 << 3, TSC = 1 << 4, MSR = 1 << 5, PAE = 1 << 6, MCE = 1 << 7, CX8 = 1 << 8, SEP = 1 << 11, MTRR = 1 << 12,
+                 PGE = 1 << 13, MCA = 1 << 14, CMOV = 1 << 15, PAT = 1 << 16, MMX = 1 << 23, FXSR = 1 << 24, SSE = 1 << 25 };
+    const bool newer = c.model >= Model::PentiumIII;
+    const u32 leaf = newer && c.r[EAX] > 2 ? 2 : c.r[EAX];  // the Pentium III answers too large numbers like its largest one
     c.r[EAX] = c.r[EBX] = c.r[ECX] = c.r[EDX] = 0;
     if (leaf == 0) {
-        c.r[EAX] = 1;
+        c.r[EAX] = newer ? 2 : 1;
         c.r[EBX] = 0x756E6547;  // GenuineIntel
         c.r[EDX] = 0x49656E69;
         c.r[ECX] = 0x6C65746E;
     } else if (leaf == 1) {
         c.r[EAX] = c.signature();
         c.r[EDX] = FPU | DE | PSE | TSC | MSR | MCE | CX8;
+        if (newer) {
+            c.r[EBX] = 2;  // the brand: Pentium III
+            c.r[EDX] |= PAE | SEP | MTRR | PGE | MCA | CMOV | PAT | MMX | FXSR | SSE;
+        }
+    } else if (leaf == 2 && newer) {  // caches: 16 + 16 KB, and 256 KB with 8 ways
+        c.r[EAX] = 0x03020101;
+        c.r[EDX] = 0x0C040882;
     }
     NEXT;
 }
@@ -1065,32 +1030,35 @@ H(h_rdtsc) {  // ends the block, because guest time only moves between blocks
     put_pair(c, c.tsc() + c.tsc_offset);
     END_BLOCK;
 }
-enum : u32 { MSR_MC_ADDRESS = 0, MSR_MC_TYPE = 1, MSR_TR12 = 0x0E, MSR_TSC = 0x10, MSR_EVENTS = 0x11, MSR_COUNTER0 = 0x12, MSR_COUNTER1 = 0x13 };
 H(h_rdmsr) {
     privileged(c, i);
-    switch (c.r[ECX]) {
-        case MSR_MC_ADDRESS: case MSR_MC_TYPE: put_pair(c, 0); break;
-        case MSR_TR12: put_pair(c, c.msr_tr12); break;
-        case MSR_TSC: put_pair(c, c.tsc() + c.tsc_offset); break;
-        case MSR_EVENTS: put_pair(c, c.msr_events); break;
-        case MSR_COUNTER0: case MSR_COUNTER1: put_pair(c, c.counter[c.r[ECX] - MSR_COUNTER0]); break;
-        default: c.fault(i, EX_GP);
-    }
+    u64 v;
+    if (!c.read_msr(c.r[ECX], v)) c.fault(i, EX_GP);
+    put_pair(c, v);
     END_BLOCK;
 }
 H(h_wrmsr) {
     privileged(c, i);
-    const u64 v = u64(c.r[EDX]) << 32 | c.r[EAX];
-    switch (c.r[ECX]) {
-        case MSR_MC_ADDRESS: case MSR_MC_TYPE: break;
-        case MSR_TR12: c.msr_tr12 = u32(v); break;
-        case MSR_TSC: c.tsc_offset = v - c.tsc(); break;
-        case MSR_EVENTS: c.msr_events = u32(v); break;
-        case MSR_COUNTER0: case MSR_COUNTER1: c.counter[c.r[ECX] - MSR_COUNTER0] = v; break;
-        default: c.fault(i, EX_GP);
-    }
+    if (!c.write_msr(c.r[ECX], u64(c.r[EDX]) << 32 | c.r[EAX])) c.fault(i, EX_GP);
     END_BLOCK;
 }
+
+// --- added by the Pentium Pro, II and III
+
+template <int CC, int Place, class T> H(h_cmov) {  // a memory operand is always read
+    const T v = operand<T>(c, i, Place);
+    if (cond<CC>(c.f)) put<T>(c, i->reg, v);
+    NEXT;
+}
+H(h_rdpmc) {  // the counters do not count
+    if ((c.cpl && !(c.cr4 & CR4_PCE)) || c.r[ECX] > 1) c.fault(i, EX_GP);
+    u64 v;
+    c.read_msr(0xC1 + c.r[ECX], v);
+    put_pair(c, v & 0xFFFFFFFFFF);
+    NEXT;
+}
+H(h_sysenter) { c.system_enter(i); DISPATCH; }
+H(h_sysexit) { c.system_exit(i); DISPATCH; }
 
 H(h_fault) {
     if (i->imm == EX_PF) c.page_fault(i, i->disp, i->imm2);
@@ -1210,6 +1178,9 @@ const Handler mov_from_ctl = h_mov_from_ctl, mov_to_ctl = h_mov_to_ctl;
 const Handler task_reg[2] = {h_task_reg<INREG>, h_task_reg<INMEM>}, verify[2][2] = {{h_verify<0, INREG>, h_verify<0, INMEM>}, {h_verify<1, INREG>, h_verify<1, INMEM>}};
 const Handler look[2][2][2] = {{T2(h_look, false, INREG), T2(h_look, false, INMEM)}, {T2(h_look, true, INREG), T2(h_look, true, INMEM)}}, arpl[2] = {h_arpl<INREG>, h_arpl<INMEM>};
 const Handler cache = h_cache, invlpg = h_invlpg, cmpxchg8b = h_cmpxchg8b, cpuid = h_cpuid, rdtsc = h_rdtsc, rdmsr = h_rdmsr, wrmsr = h_wrmsr;
+#define CMOV(n) {T2(h_cmov, n, INREG), T2(h_cmov, n, INMEM)}
+const Handler cmov[16][2][2] = {CMOV(0), CMOV(1), CMOV(2), CMOV(3), CMOV(4), CMOV(5), CMOV(6), CMOV(7), CMOV(8), CMOV(9), CMOV(10), CMOV(11), CMOV(12), CMOV(13), CMOV(14), CMOV(15)};
+const Handler rdpmc = h_rdpmc, sysenter = h_sysenter, sysexit = h_sysexit;
 const Handler cmpxchg[2][3] = {T3(h_cmpxchg, INREG), T3(h_cmpxchg, INMEM)}, xadd[2][3] = {T3(h_xadd, INREG), T3(h_xadd, INMEM)}, bswap = h_bswap;
 }  // namespace ops
 }  // namespace emu

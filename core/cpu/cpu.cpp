@@ -7,13 +7,12 @@
 namespace emu {
 namespace {
 constexpr int kMaxBlock = 32;
-enum : uint32_t { PAGE_PRESENT = 1, PAGE_WRITABLE = 2, PAGE_USER = 4, PAGE_ACCESSED = 0x20, PAGE_DIRTY = 0x40, PAGE_LARGE = 0x80 };
+enum : uint32_t { PAGE_PRESENT = 1, PAGE_WRITABLE = 2, PAGE_USER = 4, PAGE_ACCESSED = 0x20, PAGE_DIRTY = 0x40, PAGE_LARGE = 0x80, PAGE_GLOBAL = 0x100 };
 enum : uint32_t { DR6_BD = 1u << 13, DR6_BS = 1u << 14 };
 }
 
 Cpu::Cpu(Bus& bus, Model m) : model(m), bus_(bus), pages_((bus.ram().size() + 4095) / 4096) {
     tlb = &tlbs_[SYSTEM];
-    tlbs_[EMPTY].clear();
     flush_tlb();
     reset();
     const char* const after = std::getenv("EMU386_JIT");
@@ -33,6 +32,10 @@ void Cpu::reset() {
     fpu.reset();
     msr_tr12 = msr_events = 0;
     tsc_offset = counter[0] = counter[1] = 0;
+    for (Xmm& x : xmm) x = Xmm{};
+    mxcsr = 0x1F80;
+    std::memset(directory, 0, sizeof directory);
+    reset_msrs();
     for (auto& s : seg) s = Segment{};
     seg[CS].sel = 0xF000;
     seg[CS].base = 0xFFFF0000;
@@ -70,6 +73,10 @@ void Cpu::state(StateIo& s) {
         s(tss32, msr_tr12, msr_events, tsc_offset, counter);
         fpu.state(s);
     }
+    if (model >= Model::PentiumIII) {  // came with version 4
+        for (Xmm& x : xmm) s(x.d);
+        s(mxcsr, directory, msr);
+    }
     if (!s.loading) return;
     set_dr7(dr[7]);
     update_mode();
@@ -78,11 +85,15 @@ void Cpu::state(StateIo& s) {
     flush_tlb();
 }
 
-void Cpu::flush_tlb() {
-    tlbs_[SYSTEM].clear();
-    tlbs_[USER].clear();
-    std::memset(large_, 0, sizeof large_);
-    for (CodePage& p : code_tlb) p.key = 0;
+void Cpu::flush_tlb(bool keep_global) {
+    tlbs_[SYSTEM].clear(keep_global);
+    tlbs_[USER].clear(keep_global);
+    if (!keep_global) std::memset(large_, 0, sizeof large_);
+    for (uint32_t w = 0; w < CodePage::kCount / 64; w++) {
+        uint64_t gone = code_used[w] & ~(keep_global ? code_global[w] : 0);
+        code_used[w] &= ~gone;
+        for (; gone; gone &= gone - 1) code_tlb[w * 64 + uint32_t(__builtin_ctzll(gone))].key = 0;
+    }
     std::memset(devices_, 0xFF, sizeof devices_);
     code_page = 1;
     new_epoch();
@@ -149,7 +160,7 @@ void Cpu::load_seg_real(int s, uint16_t sel) {
     update_tag();
 }
 
-uint32_t Cpu::signature() const { return model == Model::I386 ? 0x0308 : model == Model::I486 ? 0x0422 : 0x052C; }
+uint32_t Cpu::signature() const { return model == Model::I386 ? 0x0308 : model == Model::I486 ? 0x0422 : model == Model::Pentium ? 0x052C : 0x0686; }
 
 void Cpu::update_mode() {
     prot = cr0 & CR0_PE && !v86();
@@ -163,6 +174,7 @@ void Cpu::set_cr0(const Insn* i, uint32_t value) {
     if (value & CR0_PG && !(value & CR0_PE)) fault(i, EX_GP);
     if (model != Model::I386 && value & CR0_NW && !(value & CR0_CD)) fault(i, EX_GP);
     const uint32_t old = cr0;
+    if (value & CR0_PG && !(old & CR0_PG) && cr4 & CR4_PAE && !read_directories(cr3, directory)) fault(i, EX_GP);
     const uint32_t writable = model == Model::I386 ? 0xF : CR0_PE | CR0_MP | CR0_EM | CR0_TS | CR0_NE | CR0_WP | CR0_AM | CR0_NW | CR0_CD;
     cr0 = (value & (writable | CR0_PG)) | CR0_ET;
     if ((old ^ cr0) & (CR0_PG | CR0_PE | CR0_WP)) flush_tlb();
@@ -170,9 +182,30 @@ void Cpu::set_cr0(const Insn* i, uint32_t value) {
 }
 
 void Cpu::set_cr4(const Insn* i, uint32_t value) {
-    if (value & ~(CR4_TSD | CR4_DE | CR4_PSE | CR4_MCE)) fault(i, EX_GP);
+    const uint32_t known = CR4_TSD | CR4_DE | CR4_PSE | CR4_MCE | (model >= Model::PentiumIII ? CR4_PAE | CR4_PGE | CR4_PCE | CR4_OSFXSR | CR4_OSXMMEXCPT : 0);
+    if (value & ~known) fault(i, EX_GP);
+    const uint32_t changed = value ^ cr4, paging = CR4_PSE | CR4_PAE | CR4_PGE;
+    if (changed & paging && value & CR4_PAE && cr0 & CR0_PG && !read_directories(cr3, directory)) fault(i, EX_GP);
     cr4 = value;
-    flush_tlb();
+    if (changed & paging || model < Model::PentiumIII) flush_tlb();
+}
+
+void Cpu::set_cr3(const Insn* i, uint32_t value) {
+    if (cr4 & CR4_PAE && cr0 & CR0_PG && !read_directories(value, directory)) fault(i, EX_GP);
+    cr3 = value;
+    flush_tlb(cr4 & CR4_PGE);
+}
+
+// The first level of the tables with large physical addresses. False: an entry has bits that it must not have.
+bool Cpu::read_directories(uint32_t at, uint64_t (&to)[4]) {
+    uint64_t v[4];
+    for (uint32_t n = 0; n < 4; n++) {
+        const uint32_t phys = ((at & ~31u) + n * 8) & a20_mask;
+        v[n] = phys_read(phys, 4) | uint64_t(phys_read(phys + 4, 4)) << 32;
+        if (v[n] & PAGE_PRESENT && v[n] & 0xFFFFFFFF000001E6) return false;
+    }
+    std::memcpy(to, v, sizeof v);
+    return true;
 }
 
 void Cpu::set_dr7(uint32_t value) {
@@ -203,28 +236,63 @@ uint32_t Cpu::phys_read(uint32_t phys, uint32_t size) {
 // --- paging
 
 bool Cpu::walk(uint32_t la, bool write, bool user, uint32_t& phys, uint32_t& error) {
+    walked_global_ = false;
     if (!(cr0 & CR0_PG)) { phys = la & a20_mask; return true; }
+    if (cr4 & CR4_PAE) return walk_wide(la, write, user, phys, error);
     error = (write ? 2 : 0) | (user ? 4 : 0);
     auto denied = [&](uint32_t rights) {
         if (user && !(rights & PAGE_USER)) return true;
         return write && !(rights & PAGE_WRITABLE) && (user || cr0 & CR0_WP);
     };
     const uint32_t touched = PAGE_ACCESSED | (write ? PAGE_DIRTY : 0);
-    const uint32_t directory = ((cr3 & ~0xFFFu) | (la >> 20 & 0xFFC)) & a20_mask, pde = phys_read(directory, 4);
+    const uint32_t at = ((cr3 & ~0xFFFu) | (la >> 20 & 0xFFC)) & a20_mask, pde = phys_read(at, 4);
     if (!(pde & PAGE_PRESENT)) return false;
     if (pde & PAGE_LARGE && cr4 & CR4_PSE) {
         if (pde & 0x3FE000) { error |= 9; return false; }  // reserved bits
         if (denied(pde)) { error |= 1; return false; }
-        if ((pde & touched) != touched) phys_write(nullptr, directory, pde | touched, 4);
+        if ((pde & touched) != touched) phys_write(nullptr, at, pde | touched, 4);
         large_[la >> 27] |= 1u << (la >> 22 & 31);
+        walked_global_ = pde & PAGE_GLOBAL && cr4 & CR4_PGE;
         phys = ((pde & 0xFFC00000) | (la & 0x3FFFFF)) & a20_mask;
         return true;
     }
     const uint32_t table = ((pde & ~0xFFFu) | (la >> 10 & 0xFFC)) & a20_mask, pte = phys_read(table, 4);
     if (!(pte & PAGE_PRESENT)) return false;
     if (denied(pde & pte)) { error |= 1; return false; }
-    if (!(pde & PAGE_ACCESSED)) phys_write(nullptr, directory, pde | PAGE_ACCESSED, 4);
+    if (!(pde & PAGE_ACCESSED)) phys_write(nullptr, at, pde | PAGE_ACCESSED, 4);
     if ((pte & touched) != touched) phys_write(nullptr, table, pte | touched, 4);
+    walked_global_ = pte & PAGE_GLOBAL && cr4 & CR4_PGE;
+    phys = ((pte & ~0xFFFu) | (la & 0xFFF)) & a20_mask;
+    return true;
+}
+
+// Entries have 64 bits, and large pages 2 MB. Memory above 4 GB does not exist here: such an address counts as a wrong entry.
+bool Cpu::walk_wide(uint32_t la, bool write, bool user, uint32_t& phys, uint32_t& error) {
+    error = (write ? 2 : 0) | (user ? 4 : 0);
+    auto denied = [&](uint32_t rights) {
+        if (user && !(rights & PAGE_USER)) return true;
+        return write && !(rights & PAGE_WRITABLE) && (user || cr0 & CR0_WP);
+    };
+    const uint32_t touched = PAGE_ACCESSED | (write ? PAGE_DIRTY : 0), first = uint32_t(directory[la >> 30]);
+    if (!(first & PAGE_PRESENT)) return false;
+    const uint32_t at = ((first & ~0xFFFu) | (la >> 18 & 0xFF8)) & a20_mask, pde = phys_read(at, 4);
+    if (!(pde & PAGE_PRESENT)) return false;
+    if (phys_read(at + 4, 4) || (pde & PAGE_LARGE && pde & 0x1FE000)) { error |= 9; return false; }
+    if (pde & PAGE_LARGE) {
+        if (denied(pde)) { error |= 1; return false; }
+        if ((pde & touched) != touched) phys_write(nullptr, at, pde | touched, 4);
+        large_[la >> 27] |= 1u << (la >> 22 & 31);
+        walked_global_ = pde & PAGE_GLOBAL && cr4 & CR4_PGE;
+        phys = ((pde & 0xFFE00000) | (la & 0x1FFFFF)) & a20_mask;
+        return true;
+    }
+    const uint32_t table = ((pde & ~0xFFFu) | (la >> 9 & 0xFF8)) & a20_mask, pte = phys_read(table, 4);
+    if (!(pte & PAGE_PRESENT)) return false;
+    if (phys_read(table + 4, 4)) { error |= 9; return false; }
+    if (denied(pde & pte)) { error |= 1; return false; }
+    if (!(pde & PAGE_ACCESSED)) phys_write(nullptr, at, pde | PAGE_ACCESSED, 4);
+    if ((pte & touched) != touched) phys_write(nullptr, table, pte | touched, 4);
+    walked_global_ = pte & PAGE_GLOBAL && cr4 & CR4_PGE;
     phys = ((pte & ~0xFFFu) | (la & 0xFFF)) & a20_mask;
     return true;
 }
@@ -236,7 +304,8 @@ uint32_t Cpu::translate(const Insn* i, uint32_t la, bool write, bool user) {
 }
 
 Cpu::Place Cpu::locate(const Insn* i, uint32_t la, uint32_t size, bool write, bool user) {
-    Place p{translate(i, la, write, user), 0, size};
+    Place p{translate(i, la, write, user), 0, size, false};
+    p.global = walked_global_;
     if ((la & 0xFFF) + size > 0x1000) {
         p.head = 0x1000 - (la & 0xFFF);
         p.second = translate(i, la + p.head, write, user);
@@ -257,14 +326,13 @@ void Cpu::write_place(const Insn* i, const Place& p, uint32_t v, uint32_t size) 
 }
 
 // Remembers a translation. For writes only after a page walk for writing, so that the dirty bit is set.
-void Cpu::fill(TlbSet& set, uint32_t la, uint32_t phys, bool write) {
+void Cpu::fill(TlbSet& set, uint32_t la, uint32_t phys, bool write, bool global) {
     if (watching_ || &set == &tlbs_[EMPTY] || (write && log_writes)) return;
     uint8_t* const p = bus_.page(phys & ~0xFFFu, write);
     if (!p) return;
-    const uint32_t tag = la >> 12;
     const uintptr_t addend = reinterpret_cast<uintptr_t>(p) - (la & ~0xFFFu);
-    if (write && phys >> 12 < pages_.size() && pages_[phys >> 12].map) set.guarded[tag % TlbSet::kGuarded] = {tag, addend, &pages_[phys >> 12]};
-    else (write ? set.write : set.read)[tag % TlbSet::kSize] = {tag, addend};
+    if (write && phys >> 12 < pages_.size() && pages_[phys >> 12].map) set.put_guarded(la, addend, &pages_[phys >> 12], global);
+    else set.put(write, la, addend, global);
 }
 
 uintptr_t Cpu::refill(Cpu& c, uint32_t la, uint32_t size, uint32_t write) {
@@ -280,9 +348,9 @@ uintptr_t Cpu::refill(Cpu& c, uint32_t la, uint32_t size, uint32_t write) {
         const uint32_t first = phys & 0xFFF, last = first + size - 1;
         if (page->map->bits[first >> 6] & map_bits(first, std::min(last, first | 63))) return 0;
         if (last > (first | 63) && page->map->bits[last >> 6] & map_bits(last & ~63u, last)) return 0;
-        c.tlb->guarded[tag % TlbSet::kGuarded] = {tag, addend, page};
+        c.tlb->put_guarded(la, addend, page, c.walked_global_);
     } else {
-        (write ? c.tlb->write : c.tlb->read)[tag % TlbSet::kSize] = {tag, addend};
+        c.tlb->put(write, la, addend, c.walked_global_);
     }
     return addend;
 }
@@ -295,7 +363,7 @@ uint32_t Cpu::read_linear(const Insn* i, uint32_t la, uint32_t size) {
         return v;
     }
     const Place p = locate(i, la, size, false, false);
-    fill(tlbs_[SYSTEM], la, p.first, false);
+    fill(tlbs_[SYSTEM], la, p.first, false, p.global);
     return read_place(p, size);
 }
 
@@ -309,7 +377,7 @@ void Cpu::write_linear(const Insn* i, uint32_t la, uint32_t v, uint32_t size, bo
     if (uint8_t* p = set.find_guarded(la, size)) { std::memcpy(p, &v, size); return; }
     const Place p = locate(i, la, size, true, user);
     write_place(i, p, v, size);
-    fill(set, la, p.first, true);
+    fill(set, la, p.first, true, p.global);
 }
 
 // --- memory as instructions see it, slow path
@@ -332,7 +400,7 @@ Cpu::Place Cpu::operand(const Insn* i, int s, uint32_t off, uint32_t size, bool 
 
 uint32_t Cpu::read_slow(const Insn* i, int s, uint32_t off, uint32_t size) {
     const Place p = operand(i, s, off, size, false);
-    fill(*tlb, seg[s].base + off, p.first, false);
+    fill(*tlb, seg[s].base + off, p.first, false, p.global);
     return read_place(p, size);
 }
 
@@ -341,7 +409,24 @@ void Cpu::check_write(const Insn* i, int s, uint32_t off, uint32_t size) { opera
 void Cpu::write_slow(const Insn* i, int s, uint32_t off, uint32_t v, uint32_t size) {
     const Place p = operand(i, s, off, size, true);
     write_place(i, p, v, size);
-    fill(*tlb, seg[s].base + off, p.first, true);
+    fill(*tlb, seg[s].base + off, p.first, true, p.global);
+}
+
+void Cpu::read_parts(const Insn* i, int s, uint32_t off, void* to, uint32_t size) {
+    if (!allowed(seg[s], off, size, false)) fault(i, s == SS ? EX_SS : EX_GP);
+    for (uint32_t n = 0; n < size; n += 4) {
+        const uint32_t v = read<uint32_t>(i, s, off + n);
+        std::memcpy(static_cast<char*>(to) + n, &v, 4);
+    }
+}
+
+void Cpu::write_parts(const Insn* i, int s, uint32_t off, const void* from, uint32_t size) {
+    check_write(i, s, off, size);
+    for (uint32_t n = 0; n < size; n += 4) {
+        uint32_t v;
+        std::memcpy(&v, static_cast<const char*>(from) + n, 4);
+        write<uint32_t>(i, s, off + n, v);
+    }
 }
 
 // --- breakpoints of the debug registers
@@ -422,7 +507,7 @@ void Cpu::invalidate(const Insn* i, uint32_t phys, uint32_t size) {
         next = b->next_in_page;
         const uint32_t from = b->phys & 0xFFF, to = from + b->bytes - 1;
         if (from > last || to < first) continue;
-        if (Entry* e = find_entry(b->phys, b->tag)) *e = Entry{1, 0, nullptr};
+        if (Entry* e = find_entry(b->phys, b->tag)) *e = Entry{1, 0, 0, 0};
         // The running block changed itself: leave it after this instruction.
         if (b == block && i && i + 1 < b->insns + b->count) const_cast<Insn*>(i)[1].fn = handler_resync();
         forget(*b);
@@ -443,7 +528,7 @@ int Cpu::fetch(uint32_t at, uint8_t& out) {
     if (EMU_LIKELY(t.has(la, 1))) { out = *reinterpret_cast<uint8_t*>(la + t.addend); return -1; }
     uint32_t phys = 0;
     if (!walk(la, false, cpl == 3, phys, fetch_error)) { fetch_address = la; return EX_PF; }
-    fill(*tlb, la, phys, false);
+    fill(*tlb, la, phys, false, walked_global_);
     out = uint8_t(phys_read(phys, 1));
     return -1;
 }
@@ -534,15 +619,15 @@ Block* Cpu::decode_block(uint32_t phys) {
     for (uint32_t k = first; k <= end; k = (k | 63) + 1) pg.map->bits[k >> 6] |= map_bits(k, std::min(end, k | 63));
     // The new one gets the first place. What was there moves to the second, and what was there is forgotten
     Entry *e = &table[slot(phys, code_tag)], *other = &table[slot(phys, code_tag) ^ 1];
-    const auto in_use = [&](const Entry& x) { return x.block && x.tag / GENERATION == code_tag / GENERATION; };
+    const auto in_use = [&](const Entry& x) { return x.tag / GENERATION == code_tag / GENERATION; };
     if (Entry* same = find_entry(phys, code_tag)) {
-        forget(*same->block);
+        forget(*block_of(*same));
         e = same;
     } else if (in_use(*e)) {
-        if (in_use(*other)) forget(*other->block);
+        if (in_use(*other)) forget(*block_of(*other));
         *other = *e;
     }
-    *e = Entry{phys, code_tag, b};
+    *e = Entry{phys, code_tag, uint32_t(size_t(reinterpret_cast<uint8_t*>(b) - &arena_[0]) / 64), 0};
     if (jit) b->insns[0].fn = count_runs;
     b->next_in_page = pg.blocks;
     b->link_to_this = &pg.blocks;
@@ -555,7 +640,10 @@ Block* Cpu::decode_block(uint32_t phys) {
 void Cpu::count_runs(Cpu& c, const Insn* i) {
     Block& b = *c.block;
     if (++b.runs >= c.jit->after && !c.jit->full()) {
-        if (c.jit->compile(b)) { [[clang::musttail]] return i->fn(c, i); }
+        if (c.jit->compile(b)) {
+            if (Entry* e = c.find_entry(b.phys, b.tag); e && c.block_of(*e) == &b) e->code = c.jit->place(b);
+            [[clang::musttail]] return i->fn(c, i);
+        }
     }
     [[clang::musttail]] return b.first(c, i);
 }
@@ -582,13 +670,17 @@ const Insn* Cpu::find_block() {
         }
         if (known.last != key || known.phys != phys) known.since = epoch_ * GENERATION;
         known.key = known.last = key;
+        const uint32_t n = CodePage::slot(la);
+        const uint64_t bit = 1ull << n % 64;
+        code_used[n / 64] |= bit;
+        code_global[n / 64] = (code_global[n / 64] & ~bit) | (walked_global_ ? bit : 0);
         known.phys = phys;
     }
     code_page = page;
     code_phys = known.phys;
     uint32_t phys = code_phys | (la & 0xFFF);
     const Entry* const e = find_entry(phys, code_tag);
-    if (e && uint64_t(eip) + e->block->bytes <= uint64_t(cs_limit) + 1) return enter(e->block);
+    if (e && uint64_t(eip) + block_of(*e)->bytes <= uint64_t(cs_limit) + 1) return enter(block_of(*e));
     return enter(decode_block(phys));
 }
 
@@ -660,7 +752,22 @@ void Cpu::exec_one() {
     set_single(stepping_);
 }
 
+// The block at the current place: is it one of those that run all the time? Changes only how fast the program runs.
+void Cpu::look_around() {
+    const uint32_t la = seg[CS].base + eip;
+    const CodePage& page = code_tlb[CodePage::slot(la)];
+    if (page.key != ((la & ~0xFFFu) | CodePage::VALID | (cpl == 3 ? CodePage::USER : 0))) return;
+    Entry* const e = find_entry(page.phys | (la & 0xFFF), code_tag);
+    if (!e || !e->code || !jit->seen(*block_of(*e))) return;
+    forget(*block_of(*e));
+    *e = Entry{1, 0, 0, 0};
+}
+
 uint64_t Cpu::run(int64_t instructions) {
+    if (jit && (look_in_ -= instructions) < 0 && !halted) {
+        look_in_ = look_every;
+        look_around();
+    }
     budget = instructions;
     if (_setjmp(jump_)) on_fault();
     while (budget > 0 && !shutdown) {

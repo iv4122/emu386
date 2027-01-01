@@ -163,6 +163,8 @@ public:
     void lsr(Gpr d, Gpr n, Gpr m) { three(0x1AC02400, d, n, m); }
     void asr(Gpr d, Gpr n, Gpr m) { three(0x1AC02800, d, n, m); }
     void rev(Gpr d, Gpr n) { word(0x5AC00800 | uint32_t(n) << 5 | d); }
+    void rbit(Gpr d, Gpr n) { word(0x5AC00000 | uint32_t(n) << 5 | d); }
+    void clz(Gpr d, Gpr n) { word(0x5AC01000 | uint32_t(n) << 5 | d); }
 
     // --- conditions and flags
     void csel(Gpr d, Gpr n, Gpr m, Cond c) { three(0x1A800000 | uint32_t(c) << 12, d, n, m); }

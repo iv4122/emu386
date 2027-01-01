@@ -18,6 +18,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 11 | M7: compiler for ARM64 | done, **M7 passed**, with one goal only partly reached |
 | 12 | M8: 800x600 in color, sound, network | done, **M8 passed** |
 | 13 | M9: USB, final Windows 98 images | done, **M9 passed** |
+| 14 | M11: Pentium III, ACPI, faster compiler | done, **M11 passed** |
 
 ---
 
@@ -516,3 +517,69 @@ the same command as the installation. Now every script that installs or ends the
 **Known limits:** no driver for USB sticks on the Windows 98 CD. Windows 98 offers no standby on this PC. Real USB devices plugged into the phone would be M10.
 
 **M9 passed.** With it, stage A (Windows 98) is complete in its final form. Next is M10 (real USB devices, optional) or M11 (newer processor and ACPI for Windows 2000 and XP).
+
+## Iteration 14 - Pentium III, ACPI, faster compiler (M11) (2027-01-01)
+
+**Done**
+- **A second kind of PC**, `--profile nt`, for Windows 2000 and XP: Pentium III with 500 MHz and ACPI. The PC for Windows 98 stays as it was, and so does its BIOS file, to the byte.
+  Each image remembers its kind (`machine.json`).
+- **Processor:** MMX, SSE, conditional moves, FCOMI, quick system calls (SYSENTER), global pages, large physical addresses (PAE), and the special registers of this processor.
+  New: `core/cpu/simd.cpp`, `float32.cpp`, `msr.cpp`.
+- **ACPI:** power management of the PIIX4 chip (`core/devices/power.cpp`), tables that the machine makes itself (`core/machine/acpi.cpp`, `dsdt.asl`), a BIOS that passes them on
+  (`firmware/bios-nt.bin`). There is a power button that asks the system to shut down; so far only as the command `power` of the PC program.
+- **Compiler, second round:**
+  - *Small code.* Memory accesses share common pieces. Only what runs all the time gets its own, written-out code. The program looks every 20,000 instructions where it is.
+  - *Jumps* to other blocks find them without a look at the block itself, which was mostly not in the cache.
+  - *More instructions* compiled: bit tests, CMOV, CMPXCHG, XADD, signed division, double shifts, POP to memory, LAHF, SAHF.
+  - *x87:* short functions for ordinary numbers (`core/cpu/fpu_fast.cpp`), exact to the last bit. They leave everything unusual to the old code.
+- **Tests:** `test_simd` against the real processor of this PC; the quick x87 functions against the exact ones; the random programs for the compiler now have x87 and all new
+  instructions, and say where a difference begins; Linux with ACPI; `tools/phone_cli.sh speed` for 10 minutes of work on the phone.
+
+**Findings**
+- *The start of a system is slow because of its size, not its instructions.* While Linux starts, the phone's processor misses its instruction cache about once for every 6 instructions of the PC
+  (Windows 98: every 5). That is why the compiler now makes small code first, and written-out code only for what runs all the time.
+- *Two single instructions stood out* in the profile of small programs: both only waited for memory. The tables are now arranged so that this no longer happens.
+- *The phone's own floating-point unit was the plan, but I did not use it.* It would not always give the same last bit as the PC. The short exact functions make a calculation
+  with many sines in awk almost twice as fast.
+- *Linux ignored the power management chip at first:* it only believes registers at port 600h.
+- *The test found an old habit of the interpreter:* storing a 64-bit x87 number looked through the page tables each time. Now it is done like all other accesses.
+- *My first 10-minute run did not count.* The script waited a moment between two portions of work, so only 460 of the 600 seconds were work. Now the next portion is always ready.
+- *Another error was in the new code:* a number of 8 bytes at the end of 64 KB goes on at the beginning in 16-bit programs. The random test could not see it, because its segments
+  always began at the edge of a page. I found it by reading the code; now the test finds it too.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| MMX, SSE and so on against this PC's real processor | 556 instructions with 20,000 tests each: **equal**. The same checksum on ARM64 |
+| Linux with ACPI (Tiny Core 15.0 and 16.2) | Starts without `tsc=reliable`, checks its clock with the ACPI timer, switches off by itself, the power button works, a saved session goes on |
+| Compiler against interpreter, on the phone | 24,000 random programs with the final compiler, 144,000 shortly before, all equal |
+| Errors put into the compiler on purpose | 73 of 73 found |
+| Complete Windows 98 installation, interpreter on the PC and compiler on the phone | **The same disks as in M9, to the last bit**: `win98-clean` SHA-256 `e01792f3...`, `win98-ready` `9b490ed3...` |
+| PC tests in three builds, longest variant (`tools/test.sh full`) | 23 of 23 passed in each |
+| The app, `tools/phone_app.sh` | 38 of 38 |
+| The new kind of PC in the app | Linux starts, sees the Pentium III and ACPI, and switches the PC off |
+| Windows 98 in the app, `tools/phone_windows98.sh` | 10 of 10 starts, desktop after 6.5 to 10.2 s (nine of them at most 8.0), the session survives the end of the app, touch exact at 10 of 10 places, disk clean, CPU-Z opens |
+
+Speed on the phone, in million instructions of the PC per second:
+
+| Work | M9 | M11 |
+|---|---|---|
+| Linux: gzip | 1,385 | 1,483 |
+| Linux: sort | 1,518 | 1,689 |
+| Linux: md5sum | 2,236 | 2,833 |
+| Linux: awk with sines (x87) | 529 | **977** |
+| Linux: find and ls | 432 | **655** |
+| Linux: 700 small programs in a row | 330 | **508** |
+| Start of Linux | 203 | **284** |
+| Start of Windows 98, 16 seconds | 142 | **179** |
+| Complete installation of Windows 98 | 138 | 141 |
+
+**The 10-minute test:** Linux on the new PC packs, sorts, calculates, searches files and starts small programs without a pause, for 605 seconds. **486 million/s on average, at the lowest 459**
+in 20 seconds. Right after it the outside of the phone had 29 degrees and the processor 33, and Android never reported a heat problem.
+
+**Known limits:** 400 million/s is reached for a mix of work, but not for the start of a system (179 to 284), and a complete Windows installation is hardly faster than before.
+The app can already start images of the new kind, but it does not create them yet: first the PC needs its sound card (AC'97), because Windows 2000 must not see its hardware change later.
+SSE and MMX are exact but not compiled, so programs that use them a lot will be slow.
+
+**M11 passed.** Next is M12: AC'97 sound, then Windows 2000.

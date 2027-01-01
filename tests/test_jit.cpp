@@ -1,6 +1,6 @@
 // Compiled code against the interpreter: random programs run on two machines, and after every stretch everything must be equal:
 // registers, all flags, memory and the number of instructions. On processors without a compiler it compares the interpreter with itself.
-//   test_jit [PROGRAMS [FIRST]]    with FIRST: only few, and shows the code of a program that fails
+//   test_jit [PROGRAMS [FIRST]]    with FIRST: only few, and shows the code of a program that fails, and where it goes wrong
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -19,7 +19,7 @@ constexpr uint32_t kRam = 0x40000, kGdt = 0x800, kIdt = 0x1000, kHandlers = 0x18
 
 struct Machine : Bus, Cpu {
     uint32_t reads = 0, written = 0, outside = 0;
-    Machine() : Bus(kRam), Cpu(static_cast<Bus&>(*this), Model::Pentium) {}
+    Machine() : Bus(kRam), Cpu(static_cast<Bus&>(*this), Model::PentiumIII) {}
     uint32_t io_read(uint16_t port, int) override {
         if (++reads % 64 == 0) set_irq(true);
         if (port == 0x84 && reads % 3 == 0) other_code(false);
@@ -74,6 +74,7 @@ public:
     bool flat = false;            // ES can also have the smaller segment 6
     bool stack32 = false;         // the stack is 32 bits large and begins at 0
     bool unreal = false;          // real mode with large segments
+    bool coprocessor = false;     // with many x87 instructions
     uint32_t limit = 0;           // last offset in the data segment, or the first one if it grows down
 
 private:
@@ -156,6 +157,8 @@ private:
             return number(value(), code32 ? 4 : 2);
         }
         if (rng() % 16 == 0) return special();
+        if (rng() % 16 == 0) return newer();
+        if (rng() % (coprocessor ? 3 : 48) == 0) return x87();
         const uint32_t what = rng() % (jumps ? 120 : 96);
         if (what < 24) {  // arithmetic
             prefixes();
@@ -188,7 +191,8 @@ private:
             prefixes();
             if (rng() % 2) return byte(0x40 + (rng() & 8) + reg());
             if (rng() % 2) { byte(0xFE | (rng() & 1)); return modrm(rng() % 2); }
-            const uint32_t op = 0xF6 | (rng() & 1), r = rng() % 16 ? 2 + rng() % 4 : rng() % 8;
+            const uint32_t op = 0xF6 | (rng() & 1), r = rng() % 16 ? 2 + rng() % 4 : rng() % 4 ? 7 : rng() % 8;
+            if (r == 7 && rng() % 2) { byte(0x99); byte(0xF7); return modrm(7); }  // cdq; idiv
             byte(op);
             modrm(r);
             if (r < 2) number(value(), width(op));
@@ -249,6 +253,47 @@ private:
         number(kData + 0x40 - base, code32 ? 4 : 2);
     }
 
+    void newer() {  // less usual instructions, and those that came with later processors
+        prefixes();
+        switch (rng() % 10) {
+            case 0: byte(0x0F); byte(pick({0xA3, 0xAB, 0xB3, 0xBB})); return modrm(reg());
+            case 1: byte(0x0F); byte(0xBA); modrm(4 + rng() % 4); return byte(rng() % 40);
+            case 2: byte(0x0F); byte(pick({0xBC, 0xBD})); return modrm(reg());
+            case 3: case 4: byte(0x0F); byte(0x40 + rng() % 16); return modrm(reg());
+            case 5: byte(0x0F); byte(0xB0 + rng() % 2); return modrm(reg());
+            case 6: byte(0x0F); byte(0xC0 + rng() % 2); return modrm(reg());
+            case 7: byte(0x8F); return modrm(0, rng() % 8);
+            case 8: if (rng() % 2) byte(0x9E); else { byte(0x0F); byte(0xA5 + rng() % 2 * 8); return modrm(reg()); } return;
+            default: byte(0xD3); return modrm(4 + rng() % 4, true);
+        }
+    }
+    void x87() {
+        if (!code32 && rng() % 12 == 0) {  // mov bx, the last bytes of 64 KB; FLD or FSTP with 8 bytes
+            byte(0xBB); number(0xFFF6 + rng() % 10, 2); byte(0xDD); return byte(rng() % 2 ? 0x07 : 0x1F);
+        }
+        prefixes();
+        switch (rng() % 16) {
+            case 0: case 1: case 2: byte(pick({0xD8, 0xDA, 0xDC, 0xDE})); return modrm(rng() % 8, true);  // arithmetic with memory
+            case 3: case 4: byte(pick({0xD9, 0xDB, 0xDD, 0xDF})); return modrm(0, true);                   // FLD, FILD
+            case 5: case 6: byte(pick({0xD9, 0xDB, 0xDD, 0xDF})); return modrm(2 + rng() % 2, true);       // FST, FSTP, FIST, FISTP
+            case 7: byte(0xDF); return modrm(pick({5, 7}), true);
+            case 8: case 9: case 10: { const uint32_t op = pick({0xD8, 0xDC, 0xDE}); byte(op); return byte(0xC0 | (rng() & 0x3F)); }
+            case 11: byte(0xD9); return byte(pick({0xC0, 0xC1, 0xC2, 0xC9, 0xCA, 0xE0, 0xE1, 0xE4, 0xE8, 0xEE, 0xFA, 0xD0}));
+            case 12: byte(0xDD); return byte(0xD0 | (rng() & 0x1F));
+            case 13: byte(rng() % 2 ? 0xDB : 0xDF); return byte(0xE8 | (rng() & 0xF));                     // FUCOMI, FCOMI
+            case 14:
+                byte(0xDF); byte(0xE0);                                                                   // FNSTSW AX, and what usually comes next
+                if (rng() % 3 == 0) return byte(0x9E);
+                if (rng() % 2) { byte(0xF6); byte(0xC4); return byte(pick({0x01, 0x05, 0x40, 0x41, 0x45})); }
+                return;
+            default:
+                if (rng() % 4 == 0) { byte(0xD9); return modrm(5, true); }                                 // FLDCW
+                if (rng() % 4 == 0) { byte(0xDB); return byte(rng() % 2 ? 0xE2 : 0xE3); }                  // FNCLEX, FNINIT
+                if (rng() % 2) return byte(0x9B);
+                byte(rng() % 2 ? 0xD9 : 0xDD);
+                return modrm(7, true);                                                                    // FNSTCW, FNSTSW
+        }
+    }
     void fixed_place(uint32_t r, uint32_t at) { byte(r << 3 | (code32 ? 5 : 6)); number(at, code32 ? 4 : 2); }  // operands: r, [at]
     void move_segment(uint32_t op, uint32_t s, uint32_t at) { byte(op); fixed_place(s, at); }
     void segments() {
@@ -377,7 +422,19 @@ void descriptor(std::vector<uint8_t>& ram, int n, uint32_t base, uint32_t limit,
     put32(ram, kGdt + uint32_t(n) * 8 + 4, (base & 0xFF000000) | flags << 20 | (limit & 0xF0000) | access << 8 | (base >> 16 & 0xFF));
 }
 
+struct Cut { int stretch = -1; int64_t length = 0; } cut;  // ends a program early, to find the place where a difference begins
+int failed_stretch = 0;
 struct Count { uint64_t programs = 0, instructions = 0, faults = 0, restarts = 0; };
+
+const char* different_fpu(const Fpu& a, const Fpu& b) {  // null: they are the same
+    if (a.control != b.control) return "control word";
+    if (a.status != b.status) return "status word";
+    if (a.top != b.top || a.used != b.used) return "stack";
+    if (a.code_at != b.code_at || a.code_sel != b.code_sel || a.opcode != b.opcode) return "address of the instruction";
+    if (a.data_at != b.data_at || a.data_sel != b.data_sel) return "address of the operand";
+    for (int k = 0; k < 8; k++) if (a.reg[k].m != b.reg[k].m || a.reg[k].se != b.reg[k].se) return "register";
+    return nullptr;
+}
 
 bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
     std::mt19937 rng{seed};
@@ -391,6 +448,7 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
     p.writable = kind == FLAT || kind == ABOVE ? Program::DATA_SEGMENT : kind == REAL ? Program::CODE_SEGMENT : Program::NEVER;
     p.flat = kind == FLAT;
     p.stack32 = kind != REAL && kind != ABOVE;
+    p.coprocessor = seed / 7 % 4 == 0;
     const bool unreal = p.unreal = kind == REAL && seed % 3 == 0;  // segments of 4 GB, which BIOSes like to use
     p.make();
     if (p.code.size() > kCodeSize) return true;
@@ -424,8 +482,16 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
             put32(ram, kPages + 0x1000 + n * 4, n << 12 | rights);
         }
     }
-    uint32_t regs[8], flags = 0;
+    uint32_t regs[8], flags = 0, cr0 = 0;
+    Fpu fpu;
     const auto new_registers = [&] {
+        fpu.init();
+        fpu.top = rng() & 7;
+        fpu.used = uint8_t(rng() | rng());
+        fpu.control = uint16_t(rng() % 4 ? 0x27F : 0x40 | (rng() % 4 ? 0x3F : rng() & 0x3F) | (rng() & 0xF00));
+        for (F80& v : fpu.reg) v = rng() % 16 ? F80{uint64_t(rng()) << 32 | (rng() % 2 ? rng() : 0) | 1ull << 63, uint16_t((rng() & 0x8000) | (16383 - 40 + rng() % 80))} : F80{rng() % 2, uint16_t(rng())};
+        fpu.update_error();
+        cr0 = CR0_ET | (rng() % 8 ? CR0_NE : 0) | (rng() % 16 ? 0 : 1u << (1 + rng() % 3));
         for (auto& r : regs) r = rng();
         for (const int r : {EBX, ESI, EDI, EBP}) regs[r] = (kData + rng() % 0x4000 - data_base) & (code32 ? ~0u : 0x7FFF);
         if (!code32 && (unreal || seed % 2)) for (const int r : {EBX, ESI, EDI, EBP}) regs[r] |= (unreal || seed % 4 == 1 ? rng() % 3 : rng()) << 16;  // 16-bit addresses leave that out
@@ -435,17 +501,20 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
     const auto start = [&](Machine& m, size_t at) {  // somewhere in the program, with good segments and pointers
         static const Insn none{};
         m.halted = false;
+        m.fpu = fpu;
         if (kind == REAL) {
             if (unreal) {
                 m.set_cr0(&none, CR0_PE | CR0_ET);
                 for (const int s : {DS, ES, FS, GS}) m.load_seg(&none, s, 2 * 8);
                 m.load_seg(&none, SS, 3 * 8);
-                m.set_cr0(&none, CR0_ET);
             }
+            m.set_cr0(&none, cr0);
             m.load_seg_real(CS, uint16_t(kCode >> 4));
-            for (const int s : {DS, ES, FS, GS}) m.load_seg_real(s, uint16_t(kData >> 4));
+            // Not always at the beginning of a page: then the end of 64 KB is inside of one
+            for (const int s : {DS, ES, FS, GS}) m.load_seg_real(s, uint16_t((kData >> 4) + (p.coprocessor ? 8 : 0)));
             m.load_seg_real(SS, uint16_t(kStack >> 4));
         } else {
+            m.set_cr0(&none, CR0_PE | CR0_WP | (paging ? CR0_PG : 0) | cr0);
             m.far_jump(&none, 8, kCode - code_base, 4, false);
             for (const int s : {DS, ES, FS, GS}) m.load_seg(&none, s, 2 * 8);
             m.load_seg(&none, SS, kind == ABOVE ? 2 * 8 : 3 * 8);
@@ -486,24 +555,30 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
     }
     count.programs++;
     for (int stretch = 0; stretch < 60; stretch++) {
-        const int64_t length = 1 + int64_t(rng() % (stretch % 3 == 0 ? 20 : stretch % 3 == 1 ? 300 : 1000));
+        int64_t length = 1 + int64_t(rng() % (stretch % 3 == 0 ? 20 : stretch % 3 == 1 ? 300 : 1000));
         if (rng() % 8 == 0) { a.set_irq(true); b.set_irq(true); }
+        if (stretch == cut.stretch) length = cut.length;
+        const uint32_t from = b.eip;
         const uint64_t na = a.run(length), nb = b.run(length);
         count.instructions += na;
         // The compiler may look at the page tables twice. That only shows if the program has made them point to where there is no memory
         const bool tables_outside = a.outside != b.outside && paging && lost(b);
         const bool same = na == nb && !std::memcmp(a.r, b.r, 32) && a.eip == b.eip && a.get_eflags() == b.get_eflags() && a.seg[DS].base == b.seg[DS].base && a.seg[CS].sel == b.seg[CS].sel &&
-                          a.reads == b.reads && a.written == b.written && (a.outside == b.outside || tables_outside) && a.halted == b.halted && a.shutdown == b.shutdown && a.cr2 == b.cr2 && a.ram() == b.ram();
+                          !different_fpu(a.fpu, b.fpu) && a.reads == b.reads && a.written == b.written && (a.outside == b.outside || tables_outside) && a.halted == b.halted && a.shutdown == b.shutdown && a.cr2 == b.cr2 && a.ram() == b.ram();
         if (!same) {
+            failed_stretch = stretch;
+            if (cut.length) std::printf("  the first difference is in or after the code at %x. Length %lld. Everything that is different then:\n", from - p.entry, (long long)length);
             std::printf("FAIL program %u (segments %d, paging %d), stretch %d: %llu / %llu instructions\n", seed, kind, paging, stretch, (unsigned long long)na, (unsigned long long)nb);
             static const char* const kNames[] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
             for (int k = 0; k < 8; k++) if (a.r[k] != b.r[k]) std::printf("  %s %08x, right is %08x\n", kNames[k], a.r[k], b.r[k]);
             std::printf("  EIP %x / %x (code %x), EFLAGS %x / %x, CS %x / %x, halted %d / %d, ports %x / %x\n", a.eip, b.eip, a.eip - p.entry, a.get_eflags(), b.get_eflags(), a.seg[CS].sel, b.seg[CS].sel, a.halted, b.halted, a.written, b.written);
+            if (const char* what = different_fpu(a.fpu, b.fpu)) std::printf("  x87: %s, control %x, status %x / %x\n", what, b.fpu.control, a.fpu.status_word(), b.fpu.status_word());
             std::printf("  port reads %u / %u, accesses outside %u / %u, CR2 %x / %x, DS %x / %x\n", a.reads, b.reads, a.outside, b.outside, a.cr2, b.cr2, a.seg[DS].base, b.seg[DS].base);
             for (size_t k = 0; k < kRam; k++) if (a.ram()[k] != b.ram()[k]) { std::printf("  memory %zx: %02x / %02x\n", k, a.ram()[k], b.ram()[k]); break; }
             if (show) { if (FILE* f = std::fopen("test_jit.bin", "wb")) { std::fwrite(p.code.data(), 1, p.code.size(), f); std::fclose(f); std::printf("  the code is in test_jit.bin: ndisasm -b %d, main part at %zx\n", code32 ? 32 : 16, p.main); } }
             return false;
         }
+        if (stretch == cut.stretch) return true;
         if (!a.halted && !a.shutdown && !tables_outside && rng() % 4) continue;
         // After an exception, and now and then because of endless loops, it goes on somewhere else
         count.faults += a.halted;
@@ -526,11 +601,24 @@ int main(int argc, char** argv) {
     uint64_t blocks = 0, links = 0;
     int bad = 0;
     for (uint32_t seed = first; seed < first + programs && bad < 5; seed++) {
-        const bool compiled = a.use_jit(seed % 4 ? 1 : 2 + seed / 4 % 2);
+        bool compiled = false;
+        const auto test = [&] {
+            compiled = a.use_jit(seed % 4 ? 1 : 2 + seed / 4 % 2);
+            if (compiled) a.jit->mode = Jit::Mode(seed / 8 % 3);
+            a.look_every = 0;
+            return run(seed, a, b, count, argc > 2);
+        };
+        if (!test()) {
+            bad++;
+            if (argc > 2) {
+                cut.stretch = failed_stretch;
+                for (cut.length = 1; cut.length < 1000 && test(); cut.length++) {}
+                cut = {};
+            }
+        }
 #if defined(__aarch64__)
         if (!compiled) { std::puts("FAIL: no compiler"); return 1; }
 #endif
-        bad += !run(seed, a, b, count, argc > 2);
         if (compiled) { blocks = a.jit->blocks; links = a.jit->linked; }
     }
     std::printf("%llu programs, %llu instructions, %llu exceptions, %llu restarts, %llu compiled blocks, %llu links: %s\n", (unsigned long long)count.programs, (unsigned long long)count.instructions,

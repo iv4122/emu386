@@ -15,6 +15,7 @@
 #include "../devices/pci.h"
 #include "../devices/pic.h"
 #include "../devices/pit.h"
+#include "../devices/power.h"
 #include "../devices/rtc.h"
 #include "../devices/rtl8029.h"
 #include "../devices/sb16.h"
@@ -25,11 +26,15 @@
 
 namespace emu {
 
+// Win98: a PC from 1998 without ACPI, with a Pentium at 200 MHz. It never changes, because Windows 98 would look for new hardware.
+// Nt: for Windows 2000 and XP. ACPI, and a Pentium III at 500 MHz.
+enum class Profile : uint8_t { Win98, Nt };
 enum class SoundCard : uint8_t { None, Sb16 };
 enum class NetworkCard : uint8_t { None, Rtl8029 };
 enum class UsbController : uint8_t { None, Uhci };
 
 struct MachineConfig {
+    Profile profile = Profile::Win98;
     uint32_t ram_mb = 64;
     std::string boot = "cda";  // boot order: c = hard disk, d = CD, a = floppy, u = USB stick
     std::unique_ptr<Disk> hard_disk[2], cd, floppy[2], stick;
@@ -48,12 +53,11 @@ class Machine : public Bus {
 public:
     explicit Machine(MachineConfig config);
 
-    static constexpr uint64_t kTscPicoseconds = 5000;  // the processor claims 200 MHz
-
     void run_for(uint64_t ns);  // guest time
     void request_reset() { reset_wanted_ = true; cpu.stop(); }
     // The guest has switched itself off: halted with interrupts off, so nothing can wake it up again. The power switch
     // (port 8900h) leaves the CPU in this state too.
+    void switch_off() { off_wanted_ = true; cpu.stop(); }  // what the power switch does
     bool stopped() const { return cpu.halted && !(cpu.eflags & F_IF); }
     uint64_t resets() const { return resets_; }
 
@@ -92,9 +96,11 @@ public:
 private:
     struct SystemCpu : Cpu {
         Machine& m;
-        SystemCpu(Machine& machine) : Cpu(machine, Model::Pentium), m(machine) {}
+        const uint64_t cycle;  // in picoseconds
+        SystemCpu(Machine& machine)
+            : Cpu(machine, machine.config.profile == Profile::Nt ? Model::PentiumIII : Model::Pentium), m(machine), cycle(machine.config.profile == Profile::Nt ? 2000 : 5000) {}
         int irq_ack() override { return m.pic.ack(); }
-        uint64_t tsc() override { return m.clock.now_ps() / kTscPicoseconds; }
+        uint64_t tsc() override { return m.clock.now_ps() / cycle; }
         void coprocessor_error() override { m.pic.set(13, true); }
     };
     struct Misc : IoDevice {  // POST code, port 92h, coprocessor error, power switch, and the BIOS log
@@ -105,6 +111,7 @@ private:
         void io_write(uint16_t port, uint32_t value, int size) override;
     };
     void reset();
+    void add_acpi_tables();  // acpi.cpp
     template <class F> void sections(F&& each);
     std::vector<IoDevice*> ports_ = std::vector<IoDevice*>(0x10000, nullptr);
     std::array<uint8_t*, 16> shadow_read_{}, shadow_write_{};
@@ -127,7 +134,8 @@ public:
     Vga vga;
     FwCfg fw_cfg;
     Misc misc;
-    std::unique_ptr<Sb16> sb16;  // null: none
+    std::unique_ptr<PowerManagement> power;  // null: none
+    std::unique_ptr<Sb16> sb16;
     std::unique_ptr<Rtl8029> network;
     std::unique_ptr<Uhci> usb;
 };

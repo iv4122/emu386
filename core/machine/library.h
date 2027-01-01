@@ -14,6 +14,7 @@ namespace emu {
 
 // The cards to choose from, with their names in machine.json
 template <class T> struct CardName { T card; const char* name; };
+constexpr CardName<Profile> kProfiles[] = {{Profile::Win98, "win98"}, {Profile::Nt, "nt"}};
 constexpr CardName<VideoCard> kVideoCards[] = {{VideoCard::Vga, "vga"}, {VideoCard::Cirrus, "cirrus"}};
 constexpr CardName<SoundCard> kSoundCards[] = {{SoundCard::None, "none"}, {SoundCard::Sb16, "sb16"}};
 constexpr CardName<NetworkCard> kNetworkCards[] = {{NetworkCard::None, "none"}, {NetworkCard::Rtl8029, "rtl8029"}};
@@ -26,10 +27,12 @@ template <class T, size_t N> const char* card_name(const CardName<T> (&all)[N], 
     for (const auto& c : all) if (card == c.card) return c.name;
     return "";
 }
+inline const char* bios_file(Profile profile) { return profile == Profile::Nt ? "bios-nt.bin" : "bios.bin"; }
 inline const char* vga_bios_file(VideoCard card) { return card == VideoCard::Cirrus ? "vgabios-cirrus.bin" : "vgabios.bin"; }
 
 struct ImageInfo {
-    std::string folder, name, system, profile = "win98", disk = "disk.img", boot = "cda";
+    std::string folder, name, system, disk = "disk.img", boot = "cda";
+    Profile profile = Profile::Win98;
     uint32_t ram_mb = 64;
     VideoCard video = VideoCard::Vga;
     SoundCard sound = SoundCard::None;

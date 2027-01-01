@@ -14,6 +14,7 @@
 
 #include "bench/minicpu.h"
 #include "cpu/cpu.h"
+#include "cpu/fpu_fast.h"
 
 using namespace emu;
 
@@ -348,18 +349,25 @@ void segments() {
 
 // Random reads and writes at any address, also unaligned ones and ones that go on in the next page, compared with a plain
 // array. Neighbouring pages lie far apart in physical memory, and there are more of them than the TLB has entries.
-void memory() {
+// `wide`: with the tables for large physical addresses, as a Pentium III has them, and global pages.
+void memory(bool wide) {
     constexpr uint32_t kBase = 0x400000, kPages = 600, kFirst = 0x400;  // linear address, number, first physical page
-    Machine m(8u << 20, Model::Pentium);
+    Machine m(8u << 20, wide ? Model::PentiumIII : Model::Pentium);
     std::mt19937 random(7);
     std::vector<uint32_t> place(kPages);
     for (uint32_t n = 0; n < kPages; n++) place[n] = kFirst + n;
     std::shuffle(place.begin(), place.end(), random);
     std::vector<uint8_t> want(kPages * 4096);
     auto entry = [&](uint32_t at, uint32_t v) { std::memcpy(&m.ram()[at], &v, 4); };
-    entry(0x1000 + (kBase >> 22) * 4, 0x2007);  // one page table, everything present, writable, for all levels
+    if (wide) {  // two page tables, and a directory for them
+        m.cr4 = CR4_PAE | CR4_PGE;
+        entry(0x1000, 0x2001);
+        entry(0x2000 + (kBase >> 21) * 8, 0x3007);
+        entry(0x2008 + (kBase >> 21) * 8, 0x4007);
+    } else entry(0x1000 + (kBase >> 22) * 4, 0x2007);  // one page table, everything present, writable, for all levels
     for (uint32_t n = 0; n < kPages; n++) {
-        entry(0x2000 + n * 4, place[n] << 12 | 7);
+        if (wide) entry(0x3000 + n * 8, place[n] << 12 | (n % 3 ? 7 : 0x107));
+        else entry(0x2000 + n * 4, place[n] << 12 | 7);
         for (uint32_t k = 0; k < 4096; k++) m.ram()[(place[n] << 12) + k] = want[n * 4096 + k] = uint8_t(random());
     }
     m.cr3 = 0x1000;
@@ -370,19 +378,30 @@ void memory() {
     m.seg[DS].update();
     auto check = [&](auto type, uint32_t at) {
         using T = decltype(type);
+        if constexpr (sizeof(T) > 4) {
+            T v, now;
+            for (size_t k = 0; k < sizeof v; k += 4) { const uint32_t part = uint32_t(random()); std::memcpy(reinterpret_cast<char*>(&v) + k, &part, 4); }
+            if (at + sizeof v > want.size()) return true;
+            if (random() % 3 == 0) { m.write_wide<T>(nullptr, DS, at, v); std::memcpy(&want[at], &v, sizeof v); }
+            now = m.read_wide<T>(nullptr, DS, at);
+            return std::memcmp(&now, &want[at], sizeof now) == 0;
+        } else {
         T v = T(random()), now;
         std::memcpy(&now, &want[at], sizeof now);
         if (random() % 3) return m.read<T>(nullptr, DS, at) == now;
         m.write<T>(nullptr, DS, at, v);
         std::memcpy(&want[at], &v, sizeof v);
         return m.read<T>(nullptr, DS, at) == v;
+        }
     };
     int wrong = 0;
     for (int n = 0; n < 2000000; n++) {
         const uint32_t page = random() % 3 ? random() % 4 * 256 % kPages + random() % 2 : random() % (kPages - 1);  // often ones that share an entry
-        const uint32_t at = page * 4096 + (random() % 2 ? 4092 + random() % 8 : random() % 4096);
+        const uint32_t at = page * 4096 + (random() % 2 ? 4080 + random() % 20 : random() % 4096);
         if (n % 1000 == 0) { m.cpl = n % 2000 ? 3 : 0; m.update_mode(); }
         if (n % 50000 == 0) m.flush_tlb();
+        if (wide && n % 7000 == 0) m.set_cr3(nullptr, m.cr3);
+        if (wide && n % 5 == 0) { wrong += !(n % 2 ? check(uint64_t(), at) : check(Xmm(), at)); continue; }
         wrong += !(n % 3 == 0 ? check(uint8_t(), at) : n % 3 == 1 ? check(uint16_t(), at) : check(uint32_t(), at));
     }
     EQUAL(wrong, 0);
@@ -402,7 +421,247 @@ void memory() {
     CHECK(!m.tlb->read[kBase >> 12 & (TlbSet::kSize - 1)].has(kBase + 4093, 4));
 }
 
+void pentium3() {
+    const auto machine = [] { return std::make_unique<Machine>(4u << 20, Model::PentiumIII); };
+    const auto run_real = [](Machine& m, const std::vector<int>& code) {
+        for (int v = 0; v < 20; v++) m.handler(v, 0x1000, 0x100);
+        m.put(0x10100, {0xF4});
+        std::copy(code.begin(), code.end(), m.ram().begin() + 0x10000);
+        m.flush_code();
+        m.last_vector = -1;
+        m.halted = false;
+        m.start(0x1000, 0);
+        m.run(200);
+        CHECK(m.halted);
+        return m.last_vector;
+    };
+    {   // The name, and the instructions that it promises
+        auto m = machine();
+        EQUAL(run_real(*m, {0x66, 0xB8, 1, 0, 0, 0, 0x0F, 0xA2, 0xF4}), -1);  // mov eax,1 / cpuid
+        EQUAL(m->r[EAX], 0x686);
+        EQUAL(m->r[EBX], 2);
+        EQUAL(m->r[EDX], 0x0381F9FD);
+        EQUAL(run_real(*m, {0x66, 0xB8, 2, 0, 0, 0, 0x0F, 0xA2, 0xF4}), -1);
+        EQUAL(m->r[EDX], 0x0C040882);
+        // Instructions of later processors do not exist, and SSE only after the system has switched it on
+        m->cr4 = CR4_OSFXSR;
+        const std::pair<std::vector<int>, int> cases[] = {
+            {{0x0F, 0x58, 0xC1, 0xF4}, -1}, {{0x66, 0x0F, 0x58, 0xC1, 0xF4}, EX_UD}, {{0xF2, 0x0F, 0x58, 0xC1, 0xF4}, EX_UD}, {{0xF3, 0x0F, 0x58, 0xC1, 0xF4}, -1},
+            {{0xF3, 0x0F, 0x54, 0xC1, 0xF4}, EX_UD}, {{0x0F, 0x13, 0xC1, 0xF4}, EX_UD}, {{0x0F, 0xD4, 0xC1, 0xF4}, EX_UD}, {{0x0F, 0xF4, 0xC1, 0xF4}, EX_UD}, {{0x0F, 0xFB, 0xC1, 0xF4}, EX_UD},
+            {{0x66, 0x0F, 0x6F, 0xC1, 0xF4}, EX_UD}, {{0xF3, 0x0F, 0x6F, 0xC1, 0xF4}, EX_UD}, {{0x0F, 0xC3, 0x07, 0xF4}, EX_UD}, {{0x0F, 0xE7, 0xC1, 0xF4}, EX_UD}, {{0x0F, 0xD7, 0x07, 0xF4}, EX_UD},
+            {{0x0F, 0xAE, 0xE8, 0xF4}, EX_UD}, {{0x0F, 0xAE, 0xF0, 0xF4}, EX_UD}, {{0x0F, 0xAE, 0xF8, 0xF4}, -1}, {{0x0F, 0x71, 0xC8, 0x01, 0xF4}, EX_UD}, {{0x0F, 0x73, 0xE0, 0x01, 0xF4}, EX_UD},
+            {{0x0F, 0x18, 0x07, 0xF4}, -1}, {{0x0F, 0x1F, 0x40, 0x00, 0xF4}, -1}, {{0x0F, 0x0B, 0xF4}, EX_UD}, {{0xF0, 0x0F, 0x58, 0xC1, 0xF4}, EX_UD}, {{0xDB, 0xF8, 0xF4}, EX_UD},
+            {{0x0F, 0x38, 0xC1, 0xF4}, EX_UD}, {{0x0F, 0x26, 0xC0, 0xF4}, EX_UD}};
+        for (const auto& [code, vector] : cases) EQUAL(run_real(*m, code), vector);
+        m->cr4 = 0;
+        EQUAL(run_real(*m, {0x0F, 0x58, 0xC1, 0xF4}), EX_UD);
+        EQUAL(run_real(*m, {0x0F, 0xFC, 0xC1, 0xF4}), -1);  // MMX does not need it
+        m->cr4 = CR4_OSFXSR;
+        m->cr0 |= CR0_TS;
+        EQUAL(run_real(*m, {0x0F, 0x58, 0xC1, 0xF4}), EX_NM);
+        EQUAL(run_real(*m, {0x0F, 0xFC, 0xC1, 0xF4}), EX_NM);
+        EQUAL(run_real(*m, {0x0F, 0xAE, 0x07, 0xF4}), EX_NM);  // fxsave
+        m->cr0 = (m->cr0 & ~CR0_TS) | CR0_EM;
+        EQUAL(run_real(*m, {0x0F, 0x58, 0xC1, 0xF4}), EX_UD);
+        EQUAL(run_real(*m, {0x0F, 0xFC, 0xC1, 0xF4}), EX_UD);
+        Machine old(2u << 20, Model::Pentium);
+        EQUAL(run_real(old, {0x0F, 0xFC, 0xC1, 0xF4}), EX_UD);
+        EQUAL(run_real(old, {0x0F, 0x44, 0xC1, 0xF4}), EX_UD);
+        EQUAL(run_real(old, {0xDB, 0xE8, 0xF4}), EX_UD);
+    }
+    {   // Model-specific registers: kept, fixed, unknown
+        auto m = machine();
+        const auto access = [&](uint32_t n, bool write) {
+            return run_real(*m, {0x66, 0xB9, int(n & 0xFF), int(n >> 8), 0, 0, 0x66, 0xB8, 0x06, 0, 0, 0, 0x66, 0x31, 0xD2, 0x0F, write ? 0x30 : 0x32, 0xF4});  // mov ecx,n / mov eax,6 / xor edx,edx
+        };
+        EQUAL(access(0x2FF, true), -1);
+        EQUAL(access(0x2FF, false), -1);
+        EQUAL(m->r[EAX], 6 & 0xCFF);
+        EQUAL(access(0xFE, true), EX_GP);
+        EQUAL(access(0xFE, false), -1);
+        EQUAL(m->r[EAX], 0x508);
+        EQUAL(access(0x12, false), EX_GP);  // of the Pentium
+        EQUAL(access(0x277, false), -1);
+        EQUAL(m->r[EDX], 0x00070406);
+        EQUAL(run_real(*m, {0x66, 0xB8, 0x01, 0, 0, 0, 0x0F, 0x22, 0xE0, 0xF4}), EX_GP);  // CR4.VME does not exist
+        EQUAL(run_real(*m, {0x66, 0xB8, 0x10, 0x06, 0, 0, 0x0F, 0x22, 0xE0, 0xF4}), -1);
+        EQUAL(m->cr4, CR4_PSE | CR4_OSFXSR | CR4_OSXMMEXCPT);
+        EQUAL(run_real(*m, {0x66, 0xB9, 1, 0, 0, 0, 0x0F, 0x33, 0xF4}), -1);  // rdpmc
+        EQUAL(run_real(*m, {0x66, 0xB9, 2, 0, 0, 0, 0x0F, 0x33, 0xF4}), EX_GP);
+        EQUAL(run_real(*m, {0x0F, 0x34, 0xF4}), EX_GP);                       // sysenter in real mode
+    }
+    for (const bool wide : {false, true}) {  // Global pages, for data and code, and 4 MB or 2 MB pages
+        auto m = machine();
+        const auto entry = [&](uint32_t at, uint32_t v) { std::memcpy(&m->ram()[at], &v, 4); };
+        const uint32_t size = wide ? 8 : 4, first = 0x400000 >> 12 & (wide ? 511 : 1023);
+        const auto map = [&](uint32_t n, uint32_t frame, bool global) { entry(0x3000 + (first + n) * size, frame << 12 | 7 | (global ? 0x100 : 0)); };
+        if (wide) entry(0x1000, 0x2001);
+        entry(0x2000, 0x87);                                     // the first 4 MB at their own place
+        if (wide) entry(0x2008, 0x200087);
+        entry(0x2000 + (wide ? 2 : 1) * size, 0x3007);
+        for (uint32_t n = 0; n < 3; n++) { m->put(0x200000 + n * 0x1000, {0xB8, int(n), 0, 0, 0, 0xF4}); }  // mov eax,n / hlt
+        map(0, 0x200, true);
+        map(1, 0x200, false);
+        m->cr3 = wide ? 0x1000 : 0x2000;
+        m->cr4 = CR4_PSE | CR4_PGE | (wide ? CR4_PAE : 0);
+        m->set_cr0(nullptr, CR0_PE | CR0_PG);
+        for (Segment& s : m->seg) { s.base = 0; s.limit = ~0u; s.access |= Segment::BIG | Segment::PAGES; s.update(); }
+        m->cs_limit = m->sp_mask = ~0u;
+        m->big = true;
+        m->update_mode();
+        const auto code_at = [&](uint32_t la) { m->halted = false; m->eip = la; m->run(10); CHECK(m->halted); return m->r[EAX]; };
+        const auto both = [&](uint32_t n) { const uint32_t la = 0x400000 + n * 0x1000, v = code_at(la); EQUAL(m->read<uint8_t>(nullptr, DS, la + 1), v); return v; };
+        EQUAL(both(0), 0);
+        EQUAL(both(1), 0);
+        EQUAL(m->read<uint8_t>(nullptr, DS, 0x202001), 2);      // through the large page
+        map(0, 0x201, true);
+        map(1, 0x201, false);
+        m->set_cr3(nullptr, m->cr3);
+        EQUAL(both(0), 0);                                       // still the old one
+        EQUAL(both(1), 1);
+        m->flush_page(0x400000);
+        EQUAL(both(0), 1);
+        map(0, 0x202, true);
+        m->set_cr3(nullptr, m->cr3);
+        EQUAL(both(0), 1);
+        m->set_cr4(nullptr, m->cr4 & ~CR4_PGE);                  // this forgets them
+        EQUAL(both(0), 2);
+        map(0, 0x200, true);
+        m->set_cr3(nullptr, m->cr3);                             // and now the bit has no meaning
+        EQUAL(both(0), 0);
+        if (wide) {                                              // an address above 4 GB is a wrong entry
+            entry(0x3004 + first * size, 1);
+            m->set_cr3(nullptr, m->cr3);
+            m->idtr.limit = 0;
+            m->put(0x10000, {0xA0, 0, 0, 0x40, 0, 0xF4});        // mov al,[400000h]
+            m->eip = 0x10000;
+            m->halted = false;
+            m->run(10);
+            CHECK(m->shutdown);
+            EQUAL(m->cr2, 0x400000);
+        }
+    }
+    {   // SYSENTER and SYSEXIT
+        auto m = machine();
+        m->set_cr0(nullptr, CR0_PE);
+        m->put(0x10000, {0x0F, 0x34, 0xF4});                     // sysenter
+        m->put(0x10100, {0x89, 0xE0, 0xBA, 0, 0x02, 0x01, 0, 0xB9, 0x34, 0x12, 0, 0, 0x0F, 0x35});  // mov eax,esp / mov edx,10200h / mov ecx,1234h / sysexit
+        m->put(0x10200, {0x43, 0xF4});                           // inc ebx / hlt: not allowed here
+        for (const auto& [n, v] : {std::pair<uint32_t, uint32_t>{0x174, 0x23}, {0x175, 0x7000}, {0x176, 0x10100}}) CHECK(m->write_msr(n, v));
+        for (Segment& s : m->seg) { s.base = 0; s.limit = ~0u; s.access |= Segment::BIG | Segment::PAGES; s.update(); }
+        m->cs_limit = ~0u;
+        m->big = true;
+        m->set_cpl(3);
+        m->set_eflags(F_IF, F_IF);
+        m->eip = 0x10000;
+        m->run(1);
+        EQUAL(m->seg[CS].sel, 0x20);
+        EQUAL(m->seg[SS].sel, 0x28);
+        EQUAL(m->cpl, 0);
+        EQUAL(m->eflags & F_IF, 0);
+        m->run(4);
+        EQUAL(m->r[EAX], 0x7000);
+        EQUAL(m->cpl, 3);
+        EQUAL(m->seg[CS].sel, 0x33);
+        EQUAL(m->seg[SS].sel, 0x3B);
+        EQUAL(m->r[ESP], 0x1234);
+        m->run(1);
+        EQUAL(m->r[EBX], 1);
+        EQUAL(m->eip, 0x10201);
+    }
+}
+
 // tests/pmode/*.asm print the results of protected-mode cases. The expected text comes from Bochs.
+// The quick x87 instructions for compiled code against the exact ones, which tests/x87 compares with a real processor
+void fast_fpu_instructions() {
+    Machine a(1u << 20, Model::PentiumIII), b(1u << 20, Model::PentiumIII);
+    std::mt19937_64 rng{1};
+    const auto number = [&]() -> F80 {
+        const auto pattern = [&](uint64_t v) -> uint64_t {  // long rows of zeros and ones are where rounding goes wrong
+            switch (rng() % 8) {
+                case 0: return v & ~0ull << rng() % 64;
+                case 1: return v | ~(~0ull << rng() % 64);
+                case 2: return (v & ~0ull << 11) | (rng() % 2 ? 0x400 : 0x3FF + rng() % 3);  // one half of the last place of a double
+                case 3: return (v & ~0ull << 40) | (rng() % 2 ? 1ull << 39 : (1ull << 39) - 1 + rng() % 3);
+                default: return v;
+            }
+        };
+        const uint16_t sign = uint16_t(rng() % 2 << 15);
+        if (rng() % 16 == 0) return {0, sign};
+        if (rng() % 32 == 0) return {rng(), uint16_t(rng())};
+        const int away = rng() % 4 ? int(rng() % 12) - 6 : rng() % 4 ? int(rng() % 140) - 70 : int(rng() % 2300) - 1150;
+        return {pattern(rng()) | 1ull << 63, uint16_t(sign | (16383 + away))};
+    };
+    uint64_t done = 0, left = 0;
+    for (uint32_t code = 0; code < 0x800; code++) {
+        Insn i{};
+        i.imm = code;
+        i.seg = DS;
+        i.base = i.index = RZERO * 4;
+        i.disp = 0x1000;
+        i.amask = ~0u;
+        i.off = 3;
+        const FastFpu fast = fast_fpu(i);
+        if (!fast.fn) continue;
+        const bool memory = (code & 0xC0) != 0xC0;
+        if (memory && code & 0xC7) continue;  // only one kind of address
+        uint64_t here = 0;
+        for (int n = 0; n < (memory ? 20000 : 3000); n++) {
+            a.fpu.init();
+            a.fpu.top = rng() & 7;
+            a.fpu.used = uint8_t(rng() % 4 ? rng() | rng() | rng() : rng());
+            if (rng() % 2) a.fpu.used &= uint8_t(~(1 << ((a.fpu.top - 1) & 7)));
+            for (F80& v : a.fpu.reg) v = number();
+            if (rng() % 16 == 0) a.fpu.reg[rng() & 7] = a.fpu.reg[a.fpu.top];
+            a.fpu.control = uint16_t(0x40 | (rng() % 4 ? 0x3F : rng() & 0x3F) | (rng() % 3 ? 2 : rng() & 3) << 8 | (rng() % 2 ? 0 : rng() & 3) << 10);
+            a.fpu.status = uint16_t(rng() & 0x4700) | uint16_t(rng() % 4 ? 0 : rng() & 0x7F);
+            a.fpu.update_error();
+            a.cr0 = CR0_ET | CR0_NE | (rng() % 64 ? 0 : 1u << (1 + rng() % 3));
+            a.eip = uint32_t(rng());
+            a.f.set(uint32_t(rng()) & 0x8D5);
+            uint64_t v = rng();
+            const F80 near = number();
+            const uint64_t sign = near.se >> 15, exp = near.exponent() - 16383u;
+            if (fast.size == 2 && !(code & 0x200) && rng() % 8) v = sign << 31 | ((exp + 127) & 0xFF) << 23 | (near.m << 1 >> 41);
+            else if (fast.size == 3 && (code & 0x700) < 0x600 && rng() % 8) v = sign << 63 | ((exp + 1023) & 0x7FF) << 52 | near.m << 1 >> 12;
+            else if (fast.size && rng() % 4 == 0) v = uint64_t(int64_t(v) >> rng() % 64);
+            if (fast.size && rng() % 16 == 0) v = rng() % 2 ? 0 : 1ull << ((8 << fast.size) - 1);
+            std::memcpy(&a.ram()[0x1000], &v, 8);
+            std::memcpy(&b.ram()[0x1000], &v, 8);
+            b.fpu = a.fpu;
+            b.cr0 = a.cr0;
+            b.eip = a.eip;
+            b.f = a.f;
+            const Fpu before = a.fpu;
+            const auto same = [](const Fpu& x, const Fpu& y) {
+                bool ok = x.control == y.control && x.status == y.status && x.top == y.top && x.used == y.used && x.code_sel == y.code_sel && x.data_sel == y.data_sel && x.opcode == y.opcode && x.code_at == y.code_at && x.data_at == y.data_at;
+                for (int k = 0; k < 8; k++) ok = ok && x.reg[k].m == y.reg[k].m && x.reg[k].se == y.reg[k].se;
+                return ok;
+            };
+            bool ok;
+            if (fast.fn(a, fast.info, &a.ram()[0x1000], 0x1000 + a.seg[DS].base, a.eip + i.off)) {
+                left++;
+                ok = same(a.fpu, before) && !std::memcmp(&a.ram()[0x1000], &v, 8) && a.get_eflags() == b.get_eflags();
+            } else {
+                here++;
+                if (b.cr0 & (CR0_EM | CR0_TS)) ok = false;
+                else {
+                    b.fpu_execute(&i);
+                    ok = same(a.fpu, b.fpu) && !std::memcmp(&a.ram()[0x1000], &b.ram()[0x1000], 8) && a.get_eflags() == b.get_eflags();
+                }
+            }
+            if (!ok) {
+                failures++;
+                std::printf("FAIL quick x87 instruction %03x, test %d, control %x\n", code, n, before.control);
+                break;
+            }
+        }
+        done += here;
+        if (!here) { failures++; std::printf("FAIL quick x87 instruction %03x never does anything\n", code); }
+    }
+    std::printf("quick x87 instructions: %llu done, %llu left to the others\n", (unsigned long long)done, (unsigned long long)left);
+}
+
 bool show_output = false;
 void protected_mode(const std::string& program, const std::string& expected) {
     std::ifstream p(program, std::ios::binary), e(expected);
@@ -481,10 +740,10 @@ void guest_program() {
     }
 }
 
-void random_programs(int seeds, int first) {
+void random_programs(int seeds, int first, Model model) {
     // Small memory, because it is compared often. Addresses above it read as FFh, so that path is used as well.
     constexpr uint32_t kRam = 0x30000;
-    Machine a(kRam), b(kRam);
+    Machine a(kRam, model), b(kRam, model);
     b.use_jit(0);
     uint64_t total = 0, exceptions = 0, interrupts = 0;
     for (int seed = first; seed < first + seeds; seed++) {
@@ -498,6 +757,7 @@ void random_programs(int seeds, int first) {
         for (Machine* m : {&a, &b}) {
             m->reset();
             m->irq_line = false;
+            m->cr4 = model == Model::PentiumIII ? CR4_OSFXSR | CR4_OSXMMEXCPT : 0;
             std::memcpy(m->ram().data(), image.data(), image.size());
         }
         uint32_t regs[8];
@@ -524,7 +784,8 @@ void random_programs(int seeds, int first) {
                 b.flush_code();
                 done_b += b.step();
             }
-            if (done_a != done_b || !(Snapshot(a) == Snapshot(b)) || a.halted != b.halted || a.shutdown != b.shutdown || a.ram() != b.ram()) {
+            if (done_a != done_b || !(Snapshot(a) == Snapshot(b)) || a.halted != b.halted || a.shutdown != b.shutdown || a.ram() != b.ram() || std::memcmp(a.xmm, b.xmm, sizeof a.xmm) != 0 || a.mxcsr != b.mxcsr ||
+                std::memcmp(a.fpu.reg, b.fpu.reg, sizeof a.fpu.reg) != 0) {
                 failures++;
                 std::printf("FAIL random program %d, after %llu / %llu instructions\n", seed, (unsigned long long)done_a, (unsigned long long)done_b);
                 const Snapshot x(a), y(b);
@@ -552,11 +813,16 @@ int main(int argc, char** argv) {
     directed();
     models();
     segments();
-    memory();
+    memory(false);
+    memory(true);
+    pentium3();
+    fast_fpu_instructions();
     protected_mode(argv[1], argv[2]);
     protected_mode(argv[3], argv[4]);
     guest_program();
-    random_programs(argc > 5 ? std::atoi(argv[5]) : 1500, verbose ? std::atoi(argv[6]) : 1);
+    const int programs = argc > 5 ? std::atoi(argv[5]) : 1500, first = verbose ? std::atoi(argv[6]) : 1;
+    random_programs(programs, first, Model::I386);
+    random_programs(programs, first, Model::PentiumIII);
     std::printf(failures ? "%d checks failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

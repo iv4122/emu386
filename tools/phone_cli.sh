@@ -4,6 +4,8 @@
 #   tools/phone_cli.sh test [PROGRAMS]        builds test_jit too and runs it there, on four cores: compiler against interpreter
 #   tools/phone_cli.sh sound FOLDER [SECONDS] starts the image in FOLDER (on the phone, next to the program) in real time and counts gaps
 #                                             in the sound. Windows plays its start sound while it still loads the desktop
+#   tools/phone_cli.sh speed CORE.ISO [MIN]   starts Tiny Core Linux, which then works for some minutes without a pause: gzip, sort, md5sum,
+#                                             find, awk, and many small programs. Shows the speed and the temperature of the battery every 20 s
 #   tools/phone_cli.sh push FILE...           copies files next to it
 #   tools/phone_cli.sh run ARGUMENTS...       runs it there. The commands come from the standard input
 #   tools/phone_cli.sh clean                  removes everything from the phone
@@ -35,6 +37,10 @@ test)
     "$adb" shell "cd $dir/tmp; for k in 0 1 2 3; do (../test_jit $n \$(($first + k * $n)) > test\$k 2>&1; echo \"exit \$?\" >> test\$k) & done; wait; cat test?; ! cat test? | grep -qv 'all equal\|exit 0'" ;;
 sound)
     "$adb" shell "cd $dir && TMPDIR=$dir/tmp taskset c0 ./live_sound $1 firmware ${2:-14}" ;;
+speed)
+    "$adb" push --sync "$(cygpath -m "$1")" $dir/speed.iso > /dev/null
+    "$adb" push "$src/tests/linux/speed.sh" $dir/ > /dev/null
+    "$adb" shell "cd $dir && TMPDIR=$dir/tmp sh speed.sh $((${2:-10} * 60))" ;;
 push)
     for f in "$@"; do "$adb" push "$(cygpath -m "$f")" $dir/ | tail -1; done ;;
 run)
@@ -42,5 +48,5 @@ run)
 clean)
     "$adb" shell rm -rf $dir ;;
 *)
-    sed -n 2,10p "$0"; exit 1 ;;
+    sed -n 2,12p "$0"; exit 1 ;;
 esac

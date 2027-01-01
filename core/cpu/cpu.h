@@ -43,13 +43,14 @@ enum : uint32_t {
     F_ARITH = F_CF | F_PF | F_AF | F_ZF | F_SF | F_OF,
 };
 enum : uint32_t { CR0_PE = 1, CR0_MP = 2, CR0_EM = 4, CR0_TS = 8, CR0_ET = 16, CR0_NE = 32, CR0_WP = 1u << 16, CR0_AM = 1u << 18, CR0_NW = 1u << 29, CR0_CD = 1u << 30, CR0_PG = 1u << 31 };
-enum : uint32_t { CR4_TSD = 4, CR4_DE = 8, CR4_PSE = 16, CR4_MCE = 64 };
+enum : uint32_t { CR4_TSD = 4, CR4_DE = 8, CR4_PSE = 16, CR4_PAE = 32, CR4_MCE = 64, CR4_PGE = 128, CR4_PCE = 256, CR4_OSFXSR = 512, CR4_OSXMMEXCPT = 1024 };
 enum Vector : uint8_t {
-    EX_DE = 0, EX_DB = 1, EX_BP = 3, EX_OF = 4, EX_BR = 5, EX_UD = 6, EX_NM = 7, EX_DF = 8, EX_TS = 10, EX_NP = 11, EX_SS = 12, EX_GP = 13, EX_PF = 14, EX_MF = 16, EX_AC = 17,
+    EX_DE = 0, EX_DB = 1, EX_BP = 3, EX_OF = 4, EX_BR = 5, EX_UD = 6, EX_NM = 7, EX_DF = 8, EX_TS = 10, EX_NP = 11, EX_SS = 12, EX_GP = 13, EX_PF = 14, EX_MF = 16, EX_AC = 17, EX_XM = 19,
 };
 
 // I386: 386DX without coprocessor. I486: 486SX, also without. Pentium: 200 MHz without MMX, coprocessor included.
-enum class Model : uint8_t { I386, I486, Pentium };
+// PentiumIII: with MMX, SSE, large physical addresses and global pages. Without a local APIC. Each one can do what the ones before it can.
+enum class Model : uint8_t { I386, I486, Pentium, PentiumIII };
 
 // The offsets a program may use in a segment, for the quick check before every access. Made for 1, 2 and 4 bytes.
 struct Window {
@@ -124,6 +125,13 @@ private:
 
 struct Cpu;
 struct Insn;
+
+// A register of SSE: four numbers, the first one in the lowest bits
+struct alignas(16) Xmm {
+    uint32_t d[4];
+    uint64_t half(int n) const { return uint64_t(d[2 * n + 1]) << 32 | d[2 * n]; }
+    void set_half(int n, uint64_t v) { d[2 * n] = uint32_t(v); d[2 * n + 1] = uint32_t(v >> 32); }
+};
 using Handler = void (*)(Cpu&, const Insn*);
 
 struct Insn {
@@ -142,7 +150,7 @@ static_assert(sizeof(Insn) == 32 || sizeof(void*) != 8);
 struct Block {
     uint32_t phys, tag;
     uint16_t count, bytes;
-    uint32_t runs;         // until it is compiled, then its place in the jump table of the compiler
+    uint32_t runs;         // how often, until it is compiled
     Block* next_in_page;   // list of the blocks of a page, so that a write can find them
     Block** link_to_this;  // where the list points to this block
     Handler first;         // the handler of the first instruction; insns[0].fn may count or lead to compiled code instead
@@ -173,10 +181,38 @@ struct TlbSet {
     static constexpr uint32_t kSize = 256, kGuarded = 64;
     Tlb read[kSize], write[kSize];
     GuardedTlb guarded[kGuarded];
-    void clear() {
+    // One bit for each place that may be in use, and for those with a global page. Systems empty the TLB thousands of times per second.
+    uint64_t used[3][kSize / 64] = {}, global[3][kSize / 64] = {};  // for read, write, guarded
+    TlbSet() {
         for (Tlb& t : read) t = {Tlb::kEmpty, 0};
         for (Tlb& t : write) t = {Tlb::kEmpty, 0};
         for (GuardedTlb& t : guarded) t = {Tlb::kEmpty, 0, nullptr};
+    }
+    void put(bool to_write, uint32_t la, uintptr_t addend, bool is_global) {
+        const uint32_t n = (la >> 12) % kSize;
+        (to_write ? write : read)[n] = {la >> 12, addend};
+        mark(to_write, n, is_global);
+    }
+    void put_guarded(uint32_t la, uintptr_t addend, const CodePages* page, bool is_global) {
+        const uint32_t n = (la >> 12) % kGuarded;
+        guarded[n] = {la >> 12, addend, page};
+        mark(2, n, is_global);
+    }
+    void clear(bool keep_global = false) {
+        for (int side = 0; side < 3; side++)
+            for (uint32_t w = 0; w < kSize / 64; w++) {
+                uint64_t gone = used[side][w] & ~(keep_global ? global[side][w] : 0);
+                used[side][w] &= ~gone;
+                for (; gone; gone &= gone - 1) {
+                    const uint32_t n = w * 64 + uint32_t(__builtin_ctzll(gone));
+                    (side == 0 ? read[n].tag : side == 1 ? write[n].tag : guarded[n].tag) = Tlb::kEmpty;
+                }
+            }
+    }
+    void mark(int side, uint32_t n, bool is_global) {
+        const uint64_t bit = 1ull << n % 64;
+        used[side][n / 64] |= bit;
+        global[side][n / 64] = (global[side][n / 64] & ~bit) | (is_global ? bit : 0);
     }
     // Where to write if the page has code, but not in these bytes. Otherwise null.
     uint8_t* find_guarded(uint32_t la, uint32_t size) const {
@@ -227,17 +263,26 @@ struct Cpu {
     Fpu fpu;
     uint32_t msr_tr12 = 0, msr_events = 0;  // Pentium test and performance registers: kept, but without effect
     uint64_t tsc_offset = 0, counter[2] = {};
+    Xmm xmm[8] = {};
+    uint32_t mxcsr = 0x1F80;
+    uint64_t directory[4] = {};              // with large physical addresses (CR4.PAE): the four page directories, read when CR3 is loaded
+    static constexpr int kMsrs = 88;
+    uint64_t msr[kMsrs] = {};                // Pentium III: model-specific registers, in the order of the list in msr.cpp
+    bool read_msr(uint32_t number, uint64_t& value);  // false: there is no such register
+    bool write_msr(uint32_t number, uint64_t value);  // false: or the value is not allowed
+    uint64_t msr_value(uint32_t number) const;        // of one that is in the list
 
     // Like `tlb`, for the pages that code runs in: a jump to another page needs no page walk.
     struct alignas(16) CodePage {
         uint32_t key, phys;
         // These two stay when the page is forgotten. If it turns out to be at the same place as before, jumps that were known then are
-        // still right: those since the code_stamp `since` (without its lower 8 bits). Windows flushes the TLB all the time.
+        // still right: those since the code_stamp `since` (without its lower 9 bits). Windows flushes the TLB all the time.
         uint32_t last, since;
         static constexpr uint32_t kCount = 1024, VALID = 1, USER = 2;  // key: linear address of the page with these bits, or 0
         static uint32_t slot(uint32_t la) { return (la >> 12 ^ la >> 22) % kCount; }
     };
     CodePage code_tlb[CodePage::kCount] = {};
+    uint64_t code_used[CodePage::kCount / 64] = {}, code_global[CodePage::kCount / 64] = {};  // as in TlbSet
 
     explicit Cpu(Bus& bus, Model m = Model::I386);
     Cpu(const Cpu&) = delete;
@@ -258,7 +303,7 @@ struct Cpu {
     void dma_write(uint32_t phys, const void* data, size_t size);
     void set_a20(bool open);
     void flush_code();                   // forget all decoded code
-    void flush_tlb();
+    void flush_tlb(bool keep_global = false);
 
     uint32_t get_eflags() const { return eflags | f.get(); }
     void set_eflags(uint32_t value, uint32_t mask);
@@ -268,7 +313,7 @@ struct Cpu {
         if (cpl == 0) m |= F_IOPL;
         if (cpl <= iopl()) m |= F_IF;
         if (size == 4 && model != Model::I386) m |= F_AC;
-        if (size == 4 && model == Model::Pentium) m |= F_ID;
+        if (size == 4 && model >= Model::Pentium) m |= F_ID;
         return m;
     }
     bool v86() const { return eflags & F_VM; }
@@ -277,6 +322,7 @@ struct Cpu {
     bool io_sensitive() const { return cr0 & CR0_PE && cpl > iopl(); }           // CLI and STI are not allowed
     bool io_mapped() const { return cr0 & CR0_PE && (cpl > iopl() || v86()); }  // ports need the permission map
     void set_cr0(const Insn* i, uint32_t value);
+    void set_cr3(const Insn* i, uint32_t value);
     void set_cr4(const Insn* i, uint32_t value);
     void set_dr7(uint32_t value);
     void update_mode();                  // after a change of cr0, cpl or the VM flag
@@ -294,6 +340,8 @@ struct Cpu {
     void check_io(const Insn* i, uint16_t port, uint32_t size);  // the I/O permission map of the task
     void load_ldt(const Insn* i, uint16_t sel);
     void load_task(const Insn* i, uint16_t sel);
+    void system_enter(const Insn* i);    // SYSENTER and SYSEXIT
+    void system_exit(const Insn* i);
 
     // --- memory. `i` is the running instruction; it is needed to report faults
     template <class T> EMU_INLINE T read(const Insn* i, int s, uint32_t off) {
@@ -333,6 +381,30 @@ struct Cpu {
         const uintptr_t addend = refill(*this, la, sizeof(T), true);
         return addend ? reinterpret_cast<uint8_t*>(la + addend) : nullptr;
     }
+    // The same for 8 and 16 bytes. Not one of them is written if any of them can't be.
+    template <class T> EMU_INLINE T read_wide(const Insn* i, int s, uint32_t off) {
+        const Segment& sg = seg[s];
+        const uint32_t la = sg.base + off;
+        T v;
+        if (EMU_LIKELY(sg.readable.span >= sizeof(T) - 1 && sg.readable.has(off, sizeof(T)))) {
+            const Tlb& t = tlb->read[(la >> 12) & (TlbSet::kSize - 1)];
+            if (EMU_LIKELY(t.has(la, sizeof(T)))) {
+                std::memcpy(&v, reinterpret_cast<const void*>(la + t.addend), sizeof v);
+                return v;
+            }
+        }
+        read_parts(i, s, off, &v, sizeof v);
+        return v;
+    }
+    template <class T> EMU_INLINE void write_wide(const Insn* i, int s, uint32_t off, const T& v) {
+        const Segment& sg = seg[s];
+        const uint32_t la = sg.base + off;
+        if (EMU_LIKELY(sg.writable.span >= sizeof(T) - 1 && sg.writable.has(off, sizeof(T)))) {
+            const Tlb& t = tlb->write[(la >> 12) & (TlbSet::kSize - 1)];
+            if (EMU_LIKELY(t.has(la, sizeof(T)))) { std::memcpy(reinterpret_cast<void*>(la + t.addend), &v, sizeof v); return; }
+        }
+        write_parts(i, s, off, &v, sizeof v);
+    }
     // Puts the page of `la` into the TLB if it is normal memory and the access is allowed, and returns host address - linear address.
     // 0: this needs the slow way. Then nothing has changed, except that the page may be marked as accessed.
     static uintptr_t refill(Cpu& c, uint32_t la, uint32_t size, uint32_t write);
@@ -356,7 +428,10 @@ struct Cpu {
     // Large enough for a whole operating system: Linux spent a quarter of the time decoding with 8192 entries and 8 MB.
     static constexpr uint32_t kTableSize = 1u << 18;
     static constexpr size_t kArenaSize = 64u << 20;
-    struct Entry { uint32_t phys, tag; Block* block; };
+    // Where a block and its compiled code are: in units of 64 bytes in the arena, and of 4 in the memory of the compiler (0: none).
+    // So that compiled code finds the next block without a look at the block itself, which is mostly not in the cache.
+    struct Entry { uint32_t phys, tag, block, code; };
+    Block* block_of(const Entry& e) const { return reinterpret_cast<Block*>(&arena_[size_t(e.block) * 64]); }
     Lazy<Entry> table{kTableSize};     // tag 0 is never valid
     // A block can be in this place or in the one next to it (slot ^ 1). The pages are spread at random, the blocks of a page stay together
     static uint32_t slot(uint32_t phys, uint32_t tag) { return (phys + ((phys >> 12 ^ tag << 20) * 0x9E3779B1u >> 14)) & (kTableSize - 1); }
@@ -378,15 +453,16 @@ struct Cpu {
         }
         const uint32_t phys = code_phys | (la & 0xFFF);
         const Entry* const e = find_entry(phys, code_tag);
-        if (EMU_UNLIKELY(!e || uint64_t(eip) + e->block->bytes > uint64_t(cs_limit) + 1)) return nullptr;
-        return enter(e->block);
+        if (EMU_UNLIKELY(!e || uint64_t(eip) + block_of(*e)->bytes > uint64_t(cs_limit) + 1)) return nullptr;
+        return enter(block_of(*e));
     }
     const Insn* find_block();          // the same, but decodes the block if necessary
 
     // --- compiled code (core/jit). Without it, the interpreter does everything
     // It is on from the start wherever it is possible. The environment variable EMU386_JIT decides otherwise, see use_jit().
     std::unique_ptr<Jit> jit;
-    static constexpr uint32_t kCompileAfter = 32;
+    static constexpr uint32_t kCompileAfter = 12;
+    int64_t look_every = 20000;        // instructions. Then the compiler gets to know where the program is, see Jit::Mode
     bool use_jit(uint32_t after = kCompileAfter);  // compiles blocks that have run so often. 0: only interpret. Returns what is the case
 
     // For decode.cpp and tests
@@ -405,11 +481,12 @@ struct Cpu {
         FLAT_CODE = 32,       // the code segment begins at 0 and ends at the end of a page
         FLAT_DATA = 64,       // DS, ES and SS are all flat in the sense of Segment::ALL,
         FLAT_ABOVE = 128,     // or at least in the sense of Segment::ABOVE. Never both bits
-        GENERATION = 256,     // the rest is a number that changes when all code is forgotten
+        FULL_CODE = 256,      // FLAT_CODE, and the end is the end of the 4 GB: jumps can't leave the segment
+        GENERATION = 512,     // the rest is a number that changes when all code is forgotten
     };
     uint32_t situation() const {
         uint32_t s = (big ? BIG_CODE : 0) | (single ? SINGLE : 0) | (prot ? PROTECTED : 0) | (sp_mask == ~0u ? BIG_STACK : 0) | (cpl == 3 ? LEVEL3 : 0);
-        if (!seg[CS].base && big && (cs_limit & 0xFFF) == 0xFFF) s |= FLAT_CODE;
+        if (!seg[CS].base && big && (cs_limit & 0xFFF) == 0xFFF) s |= cs_limit == ~0u ? FLAT_CODE | FULL_CODE : FLAT_CODE;
         if (!(seg[DS].base | seg[ES].base | seg[SS].base)) {
             const auto least = std::min({seg[DS].flat, seg[ES].flat, seg[SS].flat});
             s |= least == Segment::ALL ? FLAT_DATA : least == Segment::ABOVE ? FLAT_ABOVE : 0;
@@ -450,31 +527,41 @@ private:
     bool watching_ = false;                  // debug registers are in use: one instruction at a time, no TLB
     uint32_t watch_hits_ = 0;
     uint32_t generation = 0;
-    uint32_t epoch_ = 1;                     // for code_stamp, 24 bits
+    uint32_t epoch_ = 1;                     // for code_stamp, 23 bits
     uint32_t flat_limit_[2] = {};            // cs_limit of the last flat code segment, for level 3 and the others
-    void new_epoch() { if (++epoch_ >> 24) { epoch_ = 1; if (jit) jit->forget_jumps(); } }
+    void new_epoch() { if (++epoch_ == (1ull << 32) / GENERATION) { epoch_ = 1; if (jit) jit->forget_jumps(); } }
+
+    int64_t look_in_ = 0;
+    void look_around();
 
     std::vector<CodePages> pages_;
     std::vector<uint32_t> code_pages_;                 // pages that have had a map since the last flush
     std::vector<std::unique_ptr<CodeMap>> maps_;       // all maps
     std::vector<CodeMap*> free_maps_;                  // unused ones, all zero
     static uint64_t map_bits(uint32_t from, uint32_t to) { return ~0ull << (from & 63) & ~0ull >> (63 - (to & 63)); }  // in one word
+    void reset_msrs();
     void release_map(CodePages& pg);
     Lazy<uint8_t> arena_{kArenaSize};
     size_t arena_used_ = 0;
 
     EMU_NOINLINE uint32_t read_slow(const Insn* i, int s, uint32_t off, uint32_t size);
     EMU_NOINLINE void write_slow(const Insn* i, int s, uint32_t off, uint32_t v, uint32_t size);
+    EMU_NOINLINE void read_parts(const Insn* i, int s, uint32_t off, void* to, uint32_t size);
+    EMU_NOINLINE void write_parts(const Insn* i, int s, uint32_t off, const void* from, uint32_t size);
     static bool allowed(const Segment& sg, uint32_t off, uint32_t size, bool write);
     // Physical address, or a page fault. walk() reports it in `error` instead.
     uint32_t translate(const Insn* i, uint32_t la, bool write, bool user);
     bool walk(uint32_t la, bool write, bool user, uint32_t& phys, uint32_t& error);
-    struct Place { uint32_t first, second, head; };  // physical addresses; the second one if it goes on in another page after `head` bytes
+    bool walk_wide(uint32_t la, bool write, bool user, uint32_t& phys, uint32_t& error);  // with CR4.PAE
+    bool walked_global_ = false;             // the last page that walk() found is a global one
+    bool read_directories(uint32_t at, uint64_t (&to)[4]);
+    // Physical addresses; the second one if it goes on in another page after `head` bytes
+    struct Place { uint32_t first, second, head; bool global; };
     Place locate(const Insn* i, uint32_t la, uint32_t size, bool write, bool user);
     Place operand(const Insn* i, int s, uint32_t off, uint32_t size, bool write);  // with all checks
     uint32_t read_place(const Place& p, uint32_t size);
     void write_place(const Insn* i, const Place& p, uint32_t v, uint32_t size);
-    void fill(TlbSet& set, uint32_t la, uint32_t phys, bool write);
+    void fill(TlbSet& set, uint32_t la, uint32_t phys, bool write, bool global);
     void watch(uint32_t la, uint32_t size, bool write);
     uint32_t code_breakpoints(uint32_t la) const;
     // protect.cpp

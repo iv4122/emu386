@@ -18,7 +18,7 @@ struct Decoder {
     int os = c.big ? 2 : 1;  // operand size index: 1 = 16 bits, 2 = 32 bits
     int seg = -1;      // segment prefix
     int rep = 0;       // 0, 0xF2 or 0xF3
-    bool lock = false, lock_ok = false;
+    bool lock = false, lock_ok = false, size_prefix = false;
     int mod = 0, reg = 0, rm = 0;
 
     void fail(int v) { if (vector < 0) vector = v; }
@@ -109,6 +109,7 @@ struct Decoder {
     void run();
     void one_byte(uint8_t op);
     void two_byte(uint8_t op);
+    bool newer(uint8_t op);
     void group_ff(int size);
 };
 
@@ -127,7 +128,7 @@ void Decoder::run() {
             case 0x3E: seg = DS; continue;
             case 0x64: seg = FS; continue;
             case 0x65: seg = GS; continue;
-            case 0x66: os = c.big ? 1 : 2; continue;
+            case 0x66: os = c.big ? 1 : 2; size_prefix = true; continue;
             case 0x67: in.amask = c.big ? 0xFFFF : 0xFFFFFFFF; continue;
             case 0xF0: lock = true; continue;
             case 0xF2: case 0xF3: rep = op; continue;
@@ -289,7 +290,7 @@ void Decoder::one_byte(uint8_t op) {
             modrm();
             in.imm = uint32_t(op & 7) << 8 | uint32_t(mod << 6 | reg << 3 | rm);
             in.aux = uint8_t(os);
-            in.fn = c.model == Model::Pentium ? ops::fpu : ops::esc[mem()];
+            in.fn = c.model >= Model::Pentium ? ops::fpu : ops::esc[mem()];
             return;
         case 0xE0 ... 0xE3: { const uint32_t d = s8(); relative(d); in.fn = ops::loop[op & 3]; return; }
         case 0xE4: case 0xE5: in.imm = u8(); in.fn = ops::in_imm[size]; return;
@@ -323,6 +324,58 @@ void Decoder::one_byte(uint8_t op) {
     }
 }
 
+// What the Pentium III has in addition. False: nothing of that kind.
+bool Decoder::newer(uint8_t op) {
+    const auto registers = [&] { in.reg = uint8_t(reg); in.rm = uint8_t(rm); };  // of MMX or SSE: numbers, not places in Cpu::r
+    const auto set = [&](Handler fn) { if (fn && !size_prefix && rep == 0) in.fn = fn; else fail(EX_UD); return true; };  // with a prefix, these belong to SSE2
+    switch (op) {
+        case 0x18 ... 0x1F: modrm(); in.fn = ops::nop; return true;  // PREFETCH, and the others are free for such hints
+        case 0x33: in.fn = ops::rdpmc; return true;
+        case 0x34: in.fn = ops::sysenter; ends = true; return true;
+        case 0x35: in.fn = ops::sysexit; ends = true; return true;
+        case 0x40 ... 0x4F: modrm(); regs(os); in.fn = ops::cmov[op & 15][mem()][os - 1]; return true;
+
+        case 0x10 ... 0x17: case 0x28 ... 0x2F: case 0x50 ... 0x5F: case 0xC2: case 0xC6: {
+            modrm();
+            registers();
+            const bool scalar = rep == 0xF3;
+            if ((op >= 0x2C && op <= 0x2D && scalar) || op == 0x50) in.reg = slot(reg, 2);
+            if (op == 0x2A && scalar) in.rm = slot(rm, 2);
+            if (op >= 0xC2) in.imm = u8();
+            const Handler fn = ops::sse(op, scalar, mem());
+            if (!fn || size_prefix || rep == 0xF2) fail(EX_UD);
+            in.fn = fn;
+            return true;
+        }
+        case 0x77: return set(ops::emms);
+        case 0x6E: modrm(); registers(); in.rm = slot(rm, 2); return set(ops::movd_to[mem()]);
+        case 0x7E: modrm(); registers(); in.rm = slot(rm, 2); return set(ops::movd_from[mem()]);
+        case 0x7F: modrm(); registers(); return set(ops::movq_store[mem()]);
+        case 0x70: modrm(); registers(); in.imm = u8(); return set(ops::pshufw[mem()]);
+        case 0x71 ... 0x73: {
+            modrm();
+            registers();
+            in.imm = u8();
+            const int shift = reg == 2 ? 0xD0 : reg == 4 && op != 0x73 ? 0xE0 : reg == 6 ? 0xF0 : 0;
+            return set(mem() || !shift ? nullptr : ops::mmx_shift(shift + (op & 3)));
+        }
+        case 0xAE:
+            modrm();
+            if (!mem()) return set(reg == 7 ? ops::nop : nullptr);  // SFENCE
+            return set(reg == 0 ? ops::fxsave : reg == 1 ? ops::fxrstor : reg == 2 ? ops::ldmxcsr : reg == 3 ? ops::stmxcsr : nullptr);
+        case 0xC4: modrm(); registers(); in.rm = slot(rm, 2); in.imm = u8(); return set(ops::pinsrw[mem()]);
+        case 0xC5: modrm(); registers(); in.reg = slot(reg, 2); in.imm = u8(); return set(mem() ? nullptr : ops::pextrw);
+        case 0xD7: modrm(); registers(); in.reg = slot(reg, 2); return set(mem() ? nullptr : ops::pmovmskb);
+        case 0xE7: modrm(); registers(); return set(mem() ? ops::movq_store[1] : nullptr);
+        case 0xF7: modrm(); registers(); in.seg = uint8_t(data_seg(DS)); return set(mem() ? nullptr : ops::maskmovq);
+        case 0x60 ... 0x6D: case 0x6F: case 0x74 ... 0x76: case 0xD0 ... 0xD6: case 0xD8 ... 0xE6: case 0xE8 ... 0xF6: case 0xF8 ... 0xFE:
+            modrm();
+            registers();
+            return set(ops::mmx(op, mem()));
+        default: return false;
+    }
+}
+
 void Decoder::two_byte(uint8_t op) {
     if (c.model != Model::I386) {
         switch (op) {
@@ -338,7 +391,8 @@ void Decoder::two_byte(uint8_t op) {
             case 0xC8 ... 0xCF: in.rm = slot(op & 7, 2); in.fn = ops::bswap; return;
         }
     }
-    if (c.model == Model::Pentium) {
+    if (c.model >= Model::PentiumIII && newer(op)) return;
+    if (c.model >= Model::Pentium) {
         switch (op) {
             case 0x30: in.fn = ops::wrmsr; ends = true; return;
             case 0x31: in.fn = ops::rdtsc; ends = true; return;
@@ -375,8 +429,8 @@ void Decoder::two_byte(uint8_t op) {
             regs(2);
             in.aux = uint8_t(reg);
             in.imm2 = op & 4 ? 2 : op & 1;
-            if (in.imm2 == 0 && reg != 0 && reg != 2 && reg != 3 && !(reg == 4 && c.model == Model::Pentium)) fail(EX_UD);
-            if (in.imm2 == 2 && (reg < (c.model == Model::I386 ? 6 : 3) || c.model == Model::Pentium)) fail(EX_UD);
+            if (in.imm2 == 0 && reg != 0 && reg != 2 && reg != 3 && !(reg == 4 && c.model >= Model::Pentium)) fail(EX_UD);
+            if (in.imm2 == 2 && (reg < (c.model == Model::I386 ? 6 : 3) || c.model >= Model::Pentium)) fail(EX_UD);
             in.fn = op & 2 ? ops::mov_to_ctl : ops::mov_from_ctl;
             ends = op & 2;
             return;
