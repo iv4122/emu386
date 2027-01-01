@@ -31,7 +31,7 @@ class TestReceiver : BroadcastReceiver() {
             "import" -> return file!!.inputStream().use { library.importFile(file.name, it, progress) }.let { library.accept(it, name.ifEmpty { null }, "freedos") }.folder.name
             "export" -> file!!.outputStream().use { library.export(image(), it, progress) }
             "duplicate" -> return library.duplicate(image(), progress).folder.name
-            "create" -> return library.create(name, "other", 100).folder.name
+            "create" -> return library.create(name, i.getStringExtra("system") ?: "other", i.getIntExtra("mb", 100), i.getStringExtra("cd") ?: "").folder.name
             "reset" -> library.reset(image())
             "set" -> image().run {
                 val value = i.getStringExtra("value")!!

@@ -165,8 +165,8 @@ class MainActivity : BaseActivity() {
 
     private fun addMenu(at: View) = PopupMenu(this, at).run {
         item("Import a disk (.zip or .img)") { pickFile(::import) }
-        item("New empty disk") { ask("New empty disk", "", true) { name, system, megabytes ->
-            longWork("Creating", "The disk can't be created", { library.create(name, system, megabytes) }) { refresh() }
+        item("New empty disk") { ask("New empty disk", "", true) { name, system, megabytes, cd ->
+            longWork("Creating", "The disk can't be created", { library.create(name, system, megabytes, cd) }) { refresh() }
         } }
         show()
     }
@@ -178,31 +178,42 @@ class MainActivity : BaseActivity() {
             open(uri).use { if (!name.endsWith(".zip", true)) p.total = length; library.importFile(name, it, p) }
         }) { new ->
             if (new.hasSettings) { library.accept(new, null, null); refresh() }
-            else ask("What is on this disk?", new.suggestedName, false, { library.drop(new) }) { title, system, _ -> library.accept(new, title, system); refresh() }
+            else ask("What is on this disk?", new.suggestedName, false, { library.drop(new) }) { title, system, _, _ -> library.accept(new, title, system); refresh() }
         }
     }
 
-    private fun ask(title: String, name: String, withSize: Boolean, cancelled: () -> Unit = {}, then: (String, String, Int) -> Unit) {
+    private fun ask(title: String, name: String, new: Boolean, cancelled: () -> Unit = {}, then: (String, String, Int, String) -> Unit) {
         val text = EditText(this).apply { setText(name); hint = "Name"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES; setSelectAllOnFocus(true) }
         var system = "other"
-        var megabytes = 2048
+        var megabytes = 4096
+        var cd = ""
         val systems = Library.SYSTEMS.toList()
-        fun picker(first: String, options: List<String>, start: Int, chosen: (Int) -> Unit) = label("", 16f).apply {
-            var now = start
-            fun show() { this.text = "$first: ${options[now]}"; chosen(now) }
+        fun button() = label("", 16f).apply {
             background = surface(Ui.LINE, 10f)
             setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        fun picker(first: String, options: List<String>, start: Int, chosen: (Int) -> Unit) = button().apply {
+            var now = start
+            fun show() { this.text = "$first: ${options[now]}"; chosen(now) }
             setOnClickListener { choose(first, options, now) { now = it; show() } }
+            show()
+        }
+        fun cdPicker() = button().apply {
+            fun show() { this.text = "Install from CD: ${cd.ifEmpty { "none" }}" }
+            setOnClickListener { chooseMedium("cd", cd) { cd = it; show() } }
             show()
         }
         val box = column {
             setPadding(dp(24), dp(8), dp(24), 0)
             addView(text)
             addView(picker("System", systems.map { it.second }, systems.size - 1) { system = systems[it].first }, size(-1, -2).apply { topMargin = dp(12) })
-            if (withSize) addView(picker("Size", SIZES.map { sizeText(it.toLong() shl 20) }, 2) { megabytes = SIZES[it] }, size(-1, -2).apply { topMargin = dp(8) })
+            if (new) {
+                addView(picker("Size", SIZES.map { sizeText(it.toLong() shl 20) }, SIZES.indexOf(megabytes)) { megabytes = SIZES[it] }, size(-1, -2).apply { topMargin = dp(8) })
+                addView(cdPicker(), size(-1, -2).apply { topMargin = dp(8) })
+            }
         }
         dialog(title).setView(box).setNegativeButton("Cancel") { _, _ -> cancelled() }.setOnCancelListener { cancelled() }
-            .setPositiveButton("Add") { _, _ -> then(text.text.toString().trim().ifEmpty { Library.SYSTEMS[system]!! }, system, megabytes) }.show()
+            .setPositiveButton("Add") { _, _ -> then(text.text.toString().trim().ifEmpty { Library.SYSTEMS[system]!! }, system, megabytes, cd) }.show()
     }
 
     private companion object { val SIZES = listOf(500, 1024, 2048, 4096, 8192, 16384, 32768) }

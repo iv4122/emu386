@@ -169,11 +169,12 @@ class Library(context: Context) {
     }
     fun drop(i: Imported) { i.folder.deleteRecursively() }
 
-    fun create(name: String, system: String, megabytes: Int): PcImage {
+    /** With a CD to install from, the PC starts from it. Such CDs offer to go on with the hard disk, so it can stay in the drive. */
+    fun create(name: String, system: String, megabytes: Int, cd: String = ""): PcImage {
         val folder = temporaryFolder()
         Native.createDisk(File(folder, "disk.img").path, megabytes.toLong() shl 20)?.let { folder.deleteRecursively(); throw IOException(it) }
-        File(folder, "machine.json").writeText(JSONObject().put("name", name).put("system", system).put("profile", "win98").put("disk", "disk.img").put("boot", "cda")
-            .put("ram_mb", if (system.startsWith("win")) 128 else 64).toString(2))
+        File(folder, "machine.json").writeText(JSONObject().put("name", name).put("system", system).put("profile", "win98").put("disk", "disk.img")
+            .put("boot", if (cd.isEmpty()) "cda" else "dca").put("cd", cd).put("ram_mb", if (system.startsWith("win")) 128 else 64).toString(2))
         return publish(folder, name)
     }
 

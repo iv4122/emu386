@@ -14,6 +14,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 7 | M3: Android app | done, **M3 passed** |
 | 8 | M4: complete Pentium processor with coprocessor, Linux | done, **M4 passed** |
 | 9 | M5: Windows 98 on the PC, `win98-test` image | done, **M5 passed** |
+| 10 | M6: Windows 98 on the phone | done, **M6 passed** |
 
 ---
 
@@ -305,3 +306,60 @@ would take too long there; Linux on ARM64 was checked on the phone itself.
 The image `win98-test` is private, like all Windows images: it contains the product key.
 
 **M5 passed.** Next is M6: Windows 98 on the phone.
+
+---
+
+## Iteration 10 - Windows 98 on the phone (M6) (2026-12-31)
+
+**Done**
+- **The image made on the PC runs in the app.** `tools/pack_image.py` packs an image folder into a .zip, and the app imports it: 4 GB disk,
+  108 MB file, 14 s. It starts, is used with finger and touch keyboard, and shuts down through the Start menu.
+- **Windows 98 installs on the phone**, in two ways: with the command-line program (`tools/make_windows98_image.sh --phone`), and in the app itself
+  (`tests/win98/install_in_app.py`, which waits for each page of the setup by comparing pictures and then presses the keys).
+- **New disk dialog:** the CD to install from can be chosen right there. The PC then starts from the CD first.
+- **`tools/phone_windows98.sh`** is the check of this milestone: starts in a row, app killed in the middle of a word, power cut, CPU-Z, disk.
+- Touchpad: for Windows it no longer speeds up quick movements, because Windows does that itself. Before, the pointer overshot.
+- The list of PCs keeps a picture of the running system. Before, it was black after a shutdown.
+- App version 0.6.
+
+**Findings**
+- *The app needed twice as long as the command-line program.* Three reasons, found by measuring one after the other:
+  1. *Windows' own programs took the slow path for every memory access.* Windows 98 gives each 32-bit program a data segment that "grows down", so that
+     accesses near address 0 are caught. My quick check knew only normal segments and sent all others the long way, with a walk through the page
+     tables each time. In such a program, 32 of 100 instructions did that. Now the quick check knows both kinds: 130 instead of 32 million
+     instructions/s in that phase.
+  2. *The time control left 15% unused and reacted slowly.* Then the core was idle for moments, and Android lowered its clock.
+  3. *More work, not less speed:* on the first start of a day, Windows makes a backup of its registry. The command-line runs always had the same date, so
+     they never showed it. The new option `--now` does.
+- *Two wrong turns:* I first suspected unaligned accesses. They were slow too and are fast now, but that changed nothing here. Only counting the reasons showed the
+  real one. And my first measurements ran on a disk that had not been shut down cleanly, so they included ScanDisk.
+- *The checked build found my mistake:* unaligned addresses were passed on as pointers that must be aligned. Fixed; the finished program is the same.
+- **The installation is repeatable to the last bit.** The guest's clock counts instructions, so the same steps give the same disk. That makes the checksum of an
+  installed disk a very strong test: 117,530 million instructions, and one wrong result anywhere would change it.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| 10 starts and shutdowns in a row, in the app | 10 of 10. Desktop after 9.1 to 9.5 s (7 times) or 11.7 s (3 times) |
+| First start of a day | 12.1 s, before the speed work 22 to 24 s |
+| Installation in the app, from the CD | complete in 21.4 minutes, CPU-Z included. Disk clean, no errors |
+| Installation with the command-line program, on the phone | 27.6 minutes, 71 million instructions/s, at the same time as the one in the app |
+| Its disk, compared with the PC (old core, new core) | **equal to the last bit**, all three: SHA-256 `7a420ed8...` |
+| The app is ended in the middle of a word | back after 0.8 s, the word is finished, Notepad opens |
+| Power cut | Windows checks its disk by itself, desktop after 21 s |
+| Disk after all of this | marked clean, no errors |
+| CPU-Z in the app, from the shortcut on the desktop | Intel Pentium P54CS, steady 200.00 MHz |
+| 10 starts on the PC with the new core | 10 of 10, disk clean |
+| PC tests in three builds | 11 of 11 passed in each, 3 min 13 s |
+| M3 check of the app | 27 of 27 |
+| CheckIt | 15 of 15 sessions, on PC and phone |
+| Temperature during two installations at once | 29 °C at the surface, no slowing down |
+
+**Known limits:** 640x480 in 16 colors, no sound, no network: that is M8. If Android ends the app while it is *in front* (or the battery dies), that is a power cut
+for the PC inside. Windows then checks its disk. In the background the session is always saved first.
+
+**For M7, already measured:** 88% of all instructions of a Windows start run with segments that begin at 0, so compiled code can do without most segment checks.
+A block has 3 instructions on average, so jumps between blocks have to be very cheap. About 60 forms of instructions make up 90% of the work.
+
+**M6 passed.** Next is M7: the compiler for ARM64.

@@ -1,4 +1,5 @@
 // The functions of Native.kt. One machine at a time. Functions that can fail return the reason, or null if all went well.
+#include <cstring>
 #include <jni.h>
 #include <sched.h>
 #include <shared_mutex>
@@ -145,13 +146,12 @@ NATIVE(jstring, status)(JNIEnv* env, jobject) {
                          ",\"busy\":" + std::to_string(s.busy) + ",\"guest_ms\":" + std::to_string(s.guest_ms) + ",\"read\":" + std::to_string(s.sectors_read) +
                          ",\"written\":" + std::to_string(s.sectors_written) + ",\"resets\":" + std::to_string(s.resets) + "}");
 }
-// The screen as it is now, for the list of systems. False in the rare case that it is switched off.
+// The screen as it is now, for the list of systems. False if there is nothing to see, for example after the PC has switched off.
 NATIVE(jboolean, screenshot)(JNIEnv* env, jobject, jstring path) {
     RUNNING(false);
     Frame f;
-    const uint64_t time = runner_->call([&](Machine& m) { m.vga.render(f); return m.clock.now(); });
-    (void)time;
-    if (f.width < 64) return false;
+    runner_->call([&](Machine& m) { m.vga.render(f); return true; });
+    if (f.width < 64 || std::memcmp(f.rgb.data(), f.rgb.data() + 3, f.rgb.size() - 3) == 0) return false;  // all pixels are the same
     const auto png = encode_png(f.width, f.height, f.rgb.data());
     return write_file(string(env, path), png.data(), png.size());
 }

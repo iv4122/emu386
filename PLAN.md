@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M5 passed 2026-12-31. M6 (Windows 98 on the phone) is next. Version 11, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M6 passed 2026-12-31. M7 (ARM64 JIT) is next. Version 12, 2026-12-31. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -353,11 +353,27 @@ Passed on 2026-12-31. Windows 98 SE installs from the original CD and runs. The 
 - **Next in M8:** Windows runs with 640x480 in 16 colors until it gets a better graphics card, and it has no sound and no network.
 - **For M7:** hardware detection is the slowest part (about 65 million instructions/s on the PC). Most of the time goes into page tables.
 
+### M6 results
+Passed on 2026-12-31. Windows 98 runs in the app, and it can be installed there from the CD.
+
+| Check | Result |
+|---|---|
+| The image made on the PC, in the app | **10 starts in a row**, desktop after 9 to 12 s each time; disk clean |
+| Installation in the app, from the CD | **Complete in 21.4 minutes**, disk clean, CPU-Z installed |
+| Installation with the command-line program on the phone | 27.6 minutes (71 million/s, while the other one ran too). **The disk is equal to the one made on the PC, to the last bit** |
+| The app is ended by Android | The session goes on after 0.8 s, in the middle of a word |
+| Power cut | Windows checks its disk by itself and starts |
+| CPU-Z on the phone | Intel Pentium P54CS, steady 199.99 to 200.01 MHz |
+| Speed on the phone | 57-130 million instructions/s, depending on the program |
+
+- **Windows gives every 32-bit program a data segment that grows down.** Such programs ran at a quarter of the speed until the quick memory check knew this kind too.
+- **The checksum of an installed disk** (117,530 million instructions) is now the strongest test there is. The JIT has to give the same one.
+
 ## 7. Speed targets
 
 | Stage | Guest speed on the phone *(estimate)* | What to expect |
 |---|---|---|
-| Interpreter (M6) | 50-100 million instructions/s | Windows 98 usable but slow |
+| Interpreter (M6) | **Measured: 57-130 million instructions/s** | Windows 98 is usable: desktop after 9 s, 12 s on the first start of a day |
 | JIT (M7) | 250-500 million instructions/s | Windows 98 comfortable |
 | JIT round 2 (M11) | 400 million/s or more, sustained | Windows 2000 fine; **XP only a little above its minimum** and slow to boot |
 | Voodoo 2 (M14) | - | 640x480 games from about 1998, roughly 15-30 fps |
@@ -432,6 +448,8 @@ CPU-Z is free, and I download it from its maker, cpuid.com, in M5 (Windows 98), 
 | **Windows 98:** USB tablet support is uncertain. There are reports of 98 not finding the mouse in newer QEMU versions | Test early in M9. Fallback: steer the PS/2 mouse using the hardware cursor position |
 | **Windows 98:** has no built-in driver for USB sticks | Files go in through a CD image, or a driver you supply |
 | **Windows 98:** it believes a BIOS that announces Plug and Play, and then does not look for the PCI bus itself | The BIOS does not announce it (M5) |
+| **Windows 98:** 32-bit programs have a data segment that grows down, so that accesses near address 0 are caught | Both kinds of segments are on the fast path (M6). The JIT needs it too |
+| **Windows 98:** the first start of every day takes longer, because it saves its registry | Time measurements say which kind of start it was; `--now` for scripts (M6) |
 | **Windows 98:** it keeps the contents of the old CD if the new one has the same header | `tools/make_cd.py` writes a checksum into the header (M5) |
 | **Real USB:** the phone runs most sticks at USB 2.0 speed, which a USB 1.1 controller can't represent | M10 targets mice, gamepads and serial adapters. Sticks use the virtual one, or EHCI later |
 | **Real USB:** webcams and audio need isochronous transfers, unproven without root | Not promised in M10 |

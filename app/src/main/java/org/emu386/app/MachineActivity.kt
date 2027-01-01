@@ -48,6 +48,7 @@ class MachineActivity : BaseActivity() {
     private var ready = false
     private var leaving = false
     private var lastStatus = 0L
+    private var looks = 0
     @Volatile private var drawn = 0L
     /** Android can still call an old screen when the next PC is already running. */
     private val mine get() = Session.image === image
@@ -83,7 +84,7 @@ class MachineActivity : BaseActivity() {
                 }
             })
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-            setOnTouchListener(Touchpad(context) { dx, dy, wheel, buttons -> if (ready) Native.mouse(dx, dy, wheel, buttons) })
+            setOnTouchListener(Touchpad(context, faster = !image.system.startsWith("win")) { dx, dy, wheel, buttons -> if (ready) Native.mouse(dx, dy, wheel, buttons) })
         }
         keyboard = PcKeyboard(this) { code, down -> if (ready && mine) Session.key(code, down) }
         speed = label("", 12f, Ui.SOFT)
@@ -184,7 +185,7 @@ class MachineActivity : BaseActivity() {
         if (s.getBoolean("off")) {
             Toast.makeText(this, "${image.name} has switched off", Toast.LENGTH_SHORT).show()
             off()
-        }
+        } else if (++looks % 40 == 0) Session.photograph()  // every 20 seconds
     }
 
     private fun off() { ready = false; leaving = true; Session.switchOff(::finish) }

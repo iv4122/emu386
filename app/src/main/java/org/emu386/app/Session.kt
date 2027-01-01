@@ -62,6 +62,12 @@ object Session {
         if (image != null) work<Unit>({}) { Native.pause(false) }
     }
 
+    /** Renews the picture in the list. Now and then while the machine runs, because at the end its screen is usually black. */
+    fun photograph() {
+        val image = image ?: return
+        work<Unit>({}) { Native.screenshot(image.preview.path) }
+    }
+
     /** Keeps the session in a file and ends the machine. If the result is not null, the machine is still there, paused. */
     fun close(done: (String?) -> Unit) {
         val image = image ?: return done(null)

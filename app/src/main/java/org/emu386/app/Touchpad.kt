@@ -12,8 +12,9 @@ import kotlin.math.hypot
 /**
  * Turns touches into a PC mouse, like the touchpad of a laptop: move with one finger, tap to click, tap with two fingers for
  * the right button, tap and then move to drag, move two fingers up and down for the wheel.
+ * `faster`: quick movements go further. Not for Windows, which does that itself.
  */
-class Touchpad(context: Context, private val send: (dx: Int, dy: Int, wheel: Int, buttons: Int) -> Unit) : View.OnTouchListener {
+class Touchpad(context: Context, private val faster: Boolean, private val send: (dx: Int, dy: Int, wheel: Int, buttons: Int) -> Unit) : View.OnTouchListener {
     private val density = context.resources.displayMetrics.density
     private val main = Handler(Looper.getMainLooper())
     private var startX = 0f
@@ -77,7 +78,7 @@ class Touchpad(context: Context, private val send: (dx: Int, dy: Int, wheel: Int
             wheel -= steps * 16
             if (steps != 0) send(0, 0, -steps, buttons)
         } else if (fingers == 1) {
-            val speed = 1f + minOf(hypot(dx, dy) / 12f, 1.5f)  // faster movements go further
+            val speed = if (faster) 1f + minOf(hypot(dx, dy) / 12f, 1.5f) else 1f
             restX += dx * speed
             restY += dy * speed
             val sx = restX.toInt()

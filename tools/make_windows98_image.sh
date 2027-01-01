@@ -1,20 +1,43 @@
 #!/bin/bash
 # Installs Windows 98 SE in the emulator, from your own CD and with your own product key, and makes a ready-to-boot image of it,
 # with CPU-Z on the desktop. Takes about 20 minutes.
-#   tools/make_windows98_image.sh [NEW_FOLDER [PICTURES]]      default: images/win98-test in the project, no pictures
+#   tools/make_windows98_image.sh [--phone] [NEW_FOLDER [PICTURES]]     default: images/win98-test in the project, no pictures
+# --phone: the emulator runs on the connected phone, about 30 minutes. First: tools/phone_cli.sh build. The result is the same disk.
 # By running it you accept the licence page of Windows. THE IMAGE IS PRIVATE: it contains your product key. Never publish it.
 # Needs in files/: "Windows 98 Second Edition.iso" and win98se.txt with the key. Also tools/get_cpuz.sh, a finished x64 build
 # (tools/test.sh) and the packages mtools and dosfstools.
 set -e
 src=$(cd "$(dirname "$0")/.." && pwd)
+[ "$1" = --phone ] && { phone=1; shift; }
 out=${1:-$src/images/win98-test}; pictures=$2
 emu=${EMU386:-$HOME/build/emu386/x64/emu386}
 files=${FILES:-$src/files}
 [ -e "$out" ] && { echo "$out exists already"; exit 1; }
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-cp "$files/Windows 98 Second Edition.iso" "$work/cd.iso"   # much faster than reading it from the Windows drive all the time
-cp "${CPUZ_DIR:-$HOME/ext/cpuz}/cpuz98.iso" "$work/cpuz98.iso"
 mkdir -p "${pictures:=$work/pictures}"
+# there: the folder with everything, on the machine that runs the emulator
+if [ -n "$phone" ]; then
+    adb=${ADB:-$(ls /mnt/c/Users/*/AppData/Local/Android/Sdk/platform-tools/adb.exe | head -1)}
+    there=/data/local/tmp/emu386/install; firmware=../firmware
+    on_phone() { "$adb" shell -T "cd $there && $*"; }
+    "$adb" shell "rm -rf $there; mkdir -p $there/pictures $there/tmp" < /dev/null
+    trap 'rm -rf "$work"; "$adb" shell "rm -rf $there" < /dev/null' EXIT
+    emulator() { on_phone "TMPDIR=$there/tmp taskset c0 ../emu386-cli $(printf '%q ' "$@")"; }   # c0 = the two fast cores
+    put() { "$adb" push "$(wslpath -w "$1")" "$there/$2" < /dev/null | tail -1; }   # adb shell would stop at the first Ctrl+Z in the file
+    fetch() {   # not disk.img: it is still empty, because everything that was written is in changes.emu
+        on_phone "tar -cf fetch.tar --exclude disk.img $1" < /dev/null
+        "$adb" exec-out cat "$there/fetch.tar" < /dev/null > "$work/fetch.tar"; tar -xmf "$work/fetch.tar" -C "$work"
+        [ "$1" != vm ] || truncate -s 4G "$work/vm/disk.img"
+    }
+else
+    there=$work; firmware=$src/firmware
+    mkdir -p "$there/pictures"
+    emulator() { (cd "$there" && "$emu" "$@"); }
+    put() { cp "$1" "$there/$2"; }   # much faster than reading it from the Windows drive all the time
+    fetch() { :; }
+fi
+put "$files/Windows 98 Second Edition.iso" cd.iso
+put "${CPUZ_DIR:-$HOME/ext/cpuz}/cpuz98.iso" cpuz98.iso
 
 # Prints the product key once, for the emulator only. It is never shown, stored or photographed.
 key() { python3 -I -c '
@@ -26,7 +49,7 @@ key > /dev/null
 
 # The guest's clock counts instructions, so every step takes the same guest time on any computer. The pauses are on the long side.
 # picture NAME: the last picture shows where a failed run went wrong.
-n=0; picture() { n=$((n + 1)); echo "shot $pictures/$(printf %02d $n)-$1.png"; }
+n=0; picture() { n=$((n + 1)); echo "shot pictures/$(printf %02d $n)-$1.png"; }
 steps() {
     from_cd() { printf '%s\n' "wait 40 Enter your choice" "type 2" "run 0.5" 'type \n' "wait 40 Start Windows 98 Setup" "run 8" 'type 1\n'; }
     # An empty disk: make one large partition, start again
@@ -51,16 +74,19 @@ steps() {
     picture after-key; printf '%s\n' "key enter" "run 270"      # looks for hardware, starts again, sets it up
     picture clock; printf '%s\n' "key enter" "run 245"         # settings, start menu, starts again
     picture login; printf '%s\n' "key enter" "run 20" "idle 120"
-    picture first-start; printf '%s\n' "key alt+w" "run 1" "key alt+c" "run 5" "cd $work/cpuz98.iso" "run 5"
+    picture first-start; printf '%s\n' "key alt+w" "run 1" "key alt+c" "run 5" "cd cpuz98.iso" "run 5"
     printf '%s\n' "key win+r" "run 2" 'type d:\\install.vbs\n' "run 5"
     picture cpu-z; printf '%s\n' "run 10" "idle 60" "cd none" "run 1"
     picture desktop; printf '%s\n' "key ctrl+esc" "run 1" "type u" "run 2"
     picture shutdown; printf '%s\n' "key enter" "off 90" "status"
 }
-"$emu" new "$work/vm" 4096 "Windows 98 SE" win98
-steps | "$emu" "$work/vm" --cd "$work/cd.iso" --boot dc --firmware "$src/firmware" --commands > "$work/log" 2>&1 ||
-    { grep -v '^ok$' "$work/log" | tail -30; echo "Setup did not get to the end. Last picture: $(ls "$pictures" | tail -1)"; exit 1; }
+emulator new vm 4096 "Windows 98 SE" win98 < /dev/null
+steps | emulator vm --cd cd.iso --boot dc --firmware "$firmware" --commands > "$work/log" 2>&1 || failed=1
+fetch pictures
+[ "$pictures" = "$work/pictures" ] || cp "$work/pictures/"* "$pictures/"
+[ -z "$failed" ] || { grep -v '^ok$' "$work/log" | tail -30; echo "Setup did not get to the end. Last picture: $(ls "$pictures" | tail -1)"; exit 1; }
 grep 'real time' "$work/log" | tail -1
+fetch vm
 
 "$emu" save "$work/vm" "$work/disk.img"
 start=$(python3 -I "$src/tests/win98/fat32.py" "$work/disk.img") || { echo "The disk: $start"; exit 1; }
