@@ -19,6 +19,8 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 12 | M8: 800x600 in color, sound, network | done, **M8 passed** |
 | 13 | M9: USB, final Windows 98 images | done, **M9 passed** |
 | 14 | M11: Pentium III, ACPI, faster compiler | done, **M11 passed** |
+| 15 | M12: Windows 2000 | done, **M12 passed** |
+| 16 | M13: Windows XP | in progress |
 
 ---
 
@@ -636,3 +638,41 @@ and no memory modules, because there are none. Its own speed test gives 0.2 poin
 The power button shuts Windows down in 1.5 s and leaves a clean disk.
 
 **M12 passed.** Next is M13: Windows XP.
+
+## Iteration 16 - Windows XP (M13), in progress (2027-01-01)
+
+**Done so far**
+- **Windows XP Professional SP3 installs from its CD**, tried step by step: first on the PC, and from 38 % of the copying on the phone. It finds the network card by itself, restarts,
+  and reaches *Welcome to Microsoft Windows*. Nothing in the virtual PC had to be changed for that. There is no finished image yet.
+- **Breakpoints of the debug registers only slow down the page where they are** (`core/cpu/cpu.cpp`, `set_dr()`). Breakpoints on data work as before.
+- **Command-line program:** `--date 2008-06-02` sets the clock at the start, and `registers` shows the registers of the processor.
+- **CPU-Z 2.19** for XP: `tools/get_cpuz.sh` makes a third CD. The two for Windows 98 and 2000 are the same as before to the last bit.
+
+**Findings**
+- *Starting XP was slow in one place, and it was not the disk.* From second 15 to 25 of a start, the phone fell to between 20 and 70 million instructions per second. A profile showed that the compiler
+  hardly ran at all. While XP starts, a program keeps four breakpoints on code at addresses like 45h and A0h, where there is no code; it seems to be the product activation, which makes debugging hard.
+  With any breakpoint the emulator used to run one instruction at a time, everywhere.
+- *An old error came to light with the new test:* a breakpoint on the first instruction of its own handler kept `run()` busy for ever, so the PC in the emulator could not even have been switched off.
+- *XP doesn't like the past.* "Invalid System Time" appears when the clock is behind the time of the installation. The command-line program always starts on the same day in 1999.
+  The app uses the real time.
+- *Setup copies slowly for a good reason:* it unpacks DRIVER.CAB from its beginning for every single driver, 30 to 66 seconds each time.
+- *The display question of XP doesn't listen to the keyboard,* because its window is not the active one. The pointer works.
+- *CPU-Z's own speed test gives 0.2 points, on the phone and on the PC alike.* It measures the virtual processor: 100 million instructions per second of its own clock, on any computer. In 2,300 samples during
+  the test, only 10 % were in CPU-Z itself, nearly all others in Windows. One and many threads give the same, because there is one processor with one core.
+- *My mistakes:* a `timeout` cut off a step of the installation, so that the saved state no longer fitted the disk; now a step works with a copy. And `grep` on the phone doesn't know `\|`, so a check showed nothing.
+- *The compiler has a rare error,* found by chance while testing this on the phone: in one random program the flags and one port write are different. It is not solved yet.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Random programs with breakpoints, `test_jit`, on the PC | 210,000 runs, all equal. 30,000 of them against an interpreter that goes one instruction at a time; 7 of these gave no result, because a repeated instruction was cut into pieces there |
+| Three errors put into the new code on purpose | All three found by the test |
+| A breakpoint on its own handler, `test_cpu` | Comes back. Without the correction it was still running after 30 s |
+| Compiler against interpreter on the phone | **1 of 20,000 programs differs** (number 190015728, without breakpoints). The core of M12 differs there in the same way, so the error is older. To be corrected next |
+| Shared checks for Windows 2000, after their change | Disk clean, CPU-Z opens and closes |
+| PC tests in three builds, `tools/test.sh` | 23 of 23 passed in each |
+| Start of the trial XP on the phone, first 40 s of guest time | **13.3 s, before 43.4 s**. 230 to 250 million instructions per second all the time |
+
+**Still to do:** the scripts that make `winxp-clean` and `winxp-ready`, 10 starts of each, the checks in the app, the boot time on the phone, switching between 98, 2000 and XP.
+The processor core has changed, so Windows 98 and 2000 have to be installed again to compare their disks.

@@ -48,6 +48,7 @@ Options:
   --firmware DIR    folder with bios.bin, bios-nt.bin, vgabios.bin and vgabios-cirrus.bin
   --bios-log        show the messages of the BIOS
   --now             with --commands: the PC's clock starts with the present time, not always with the same one
+  --date YYYY-MM-DD the PC's clock starts at midnight of this day. Windows XP doesn't like to find itself in the past
   --jit N           compile blocks of instructions that have run N times into machine code of this processor (ARM64 only);
                     0: never, only interpret
   --commands        read commands from the standard input instead of showing the screen. "help" lists them
@@ -69,6 +70,7 @@ const char* const kCommands = R"(  run SECONDS            let guest time pass
   power                  press the power button, which asks a system with ACPI to shut down
   state FILE             save the state of the machine, to go on from there later (--state)
   status                 guest time, disk activity, CPU state
+  registers              the numbers in the registers of the processor
   memory ADDRESS COUNT   show guest memory, numbers in hex
   video                  show the registers of the graphics card
   usb                    show what is connected
@@ -315,6 +317,12 @@ bool run_command(Session& s, const std::string& line) {
         if (const Jit* j = c.jit.get())
             std::printf("compiled: %llu blocks (%llu written out) with %llu instructions, %llu of them left to the interpreter, %.1f MB in use, all forgotten %llu times\n", (unsigned long long)j->blocks, (unsigned long long)j->wide_blocks,
                         (unsigned long long)j->instructions, (unsigned long long)j->left_to_handlers, double(j->used()) / 1e6, (unsigned long long)j->flushes);
+    } else if (verb == "registers") {
+        const Cpu& c = s.m().cpu;
+        static const char* const kNames[] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+        for (int n = 0; n < 8; n++) std::printf("%s %08X ", kNames[n], c.r[n]);
+        std::printf("\nCS:EIP %04X:%08X EFLAGS %08X CR0 %08X CR2 %08X CR3 %08X CR4 %08X\nDR0 %08X DR1 %08X DR2 %08X DR3 %08X DR6 %08X DR7 %08X\n", c.seg[CS].sel, c.eip, c.get_eflags(), c.cr0, c.cr2, c.cr3, c.cr4,
+                    c.dr[0], c.dr[1], c.dr[2], c.dr[3], c.dr[6], c.dr[7]);
     } else if (verb == "video") {
         std::fputs(s.m().vga.describe().c_str(), stdout);
     } else if (verb == "memory") {
@@ -459,7 +467,7 @@ int main(int argc, char** argv) {
         else if (a == "--now") present = true;
         else if (a == "--local") config.nat.local = true;
         else if (a.rfind("--", 0) == 0) {
-            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--network", "--usb", "--stick", "--profile"};
+            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--network", "--usb", "--stick", "--profile", "--date"};
             bool known = false;
             for (const char* k : kKnown) known |= a == k;
             if (!known || n + 1 == args.size()) return fail("bad option " + a + ", see --help");
@@ -512,6 +520,12 @@ int main(int argc, char** argv) {
         tm local{};
         localtime_r(&now, &local);
         config.start_time = int64_t(now) + local.tm_gmtoff;
+    }
+    if (!options["date"].empty()) {
+        tm day{};
+        const char* const end = strptime(options["date"].c_str(), "%Y-%m-%d", &day);
+        if (!end || *end) return fail("--date must look like 2008-06-02");
+        config.start_time = int64_t(timegm(&day));
     }
 
     Session s;

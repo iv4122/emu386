@@ -1810,6 +1810,7 @@ static void go_on(Cpu& c, const Insn* i) {
     Link* const l = reinterpret_cast<Link*>(const_cast<Insn*>(i));
     const uint32_t tag = l->tag;
     const Insn* n = c.find_block();
+    if (EMU_UNLIKELY(!n)) return;
     if (c.block->tag == tag && c.block->code != c.jit->not_compiled()) c.jit->link(*l, *c.block);  // the tag says that `l` still exists
     [[clang::musttail]] return n->fn(c, n);
 }

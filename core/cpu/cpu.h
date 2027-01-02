@@ -324,7 +324,7 @@ struct Cpu {
     void set_cr0(const Insn* i, uint32_t value);
     void set_cr3(const Insn* i, uint32_t value);
     void set_cr4(const Insn* i, uint32_t value);
-    void set_dr7(uint32_t value);
+    void set_dr(int n, uint32_t value);
     void update_mode();                  // after a change of cr0, cpl or the VM flag
     void set_cpl(int level) { cpl = uint8_t(level); update_mode(); }
     void load_seg_real(int s, uint16_t sel);
@@ -456,7 +456,7 @@ struct Cpu {
         if (EMU_UNLIKELY(!e || uint64_t(eip) + block_of(*e)->bytes > uint64_t(cs_limit) + 1)) return nullptr;
         return enter(block_of(*e));
     }
-    const Insn* find_block();          // the same, but decodes the block if necessary
+    const Insn* find_block();          // the same, but decodes the block if necessary. Null: run() has to look first, because there is a breakpoint in the page
 
     // --- compiled code (core/jit). Without it, the interpreter does everything
     // It is on from the start wherever it is possible. The environment variable EMU386_JIT decides otherwise, see use_jit().
@@ -504,6 +504,7 @@ struct Cpu {
     }
     bool log_writes = false;           // tests: send every write through the slow path and record it
     std::vector<uint32_t> write_log;
+    bool always_step = false;          // tests: with any breakpoint, run one instruction at a time everywhere, not only near it
 
 private:
     friend class Compiler;  // jit.cpp
@@ -524,7 +525,9 @@ private:
     bool stop_ = false;
     bool single = false, stepping_ = false;  // blocks of one instruction: now / for the whole step() call
     bool interrupted_ = false;               // an interrupt was delivered since this was last cleared
-    bool watching_ = false;                  // debug registers are in use: one instruction at a time, no TLB
+    bool watching_ = false;                  // a breakpoint of the debug registers may be near: one instruction at a time, no TLB
+    bool data_breaks_ = false;               // there are breakpoints on data: watching_ all the time
+    bool code_breaks_ = false;               // there are only breakpoints on code: watching_ in their pages, which are never in code_tlb otherwise
     uint32_t watch_hits_ = 0;
     uint32_t generation = 0;
     uint32_t epoch_ = 1;                     // for code_stamp, 23 bits
@@ -564,6 +567,8 @@ private:
     void fill(TlbSet& set, uint32_t la, uint32_t phys, bool write, bool global);
     void watch(uint32_t la, uint32_t size, bool write);
     uint32_t code_breakpoints(uint32_t la) const;
+    bool code_break_in_page(uint32_t la) const;
+    void forget_break_pages();
     // protect.cpp
     struct Stack;
     enum class Switch { JUMP, CALL, INTERRUPT, RETURN };

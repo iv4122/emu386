@@ -1,5 +1,7 @@
 // Compiled code against the interpreter: random programs run on two machines, and after every stretch everything must be equal:
 // registers, all flags, memory and the number of instructions. On processors without a compiler it compares the interpreter with itself.
+// Some of the programs run with breakpoints in the debug registers, and some of these also against an interpreter that then runs one
+// instruction at a time everywhere, not only in the pages with breakpoints.
 //   test_jit [PROGRAMS [FIRST]]    with FIRST: only few, and shows the code of a program that fails, and where it goes wrong
 #include <cstdio>
 #include <cstdlib>
@@ -19,9 +21,11 @@ constexpr uint32_t kRam = 0x40000, kGdt = 0x800, kIdt = 0x1000, kHandlers = 0x18
 
 struct Machine : Bus, Cpu {
     uint32_t reads = 0, written = 0, outside = 0;
+    bool quiet = false;  // reading a port has no consequences, because they come after the instruction or after its block
     Machine() : Bus(kRam), Cpu(static_cast<Bus&>(*this), Model::PentiumIII) {}
     uint32_t io_read(uint16_t port, int) override {
-        if (++reads % 64 == 0) set_irq(true);
+        if (++reads % 64 == 0 && !quiet) set_irq(true);
+        if (quiet) return (port * 0x9E3779B1u) ^ (reads * 0x01000193u);
         if (port == 0x84 && reads % 3 == 0) other_code(false);
         if (port == 0x85) set_irq(true);
         return (port * 0x9E3779B1u) ^ (reads * 0x01000193u);
@@ -424,7 +428,7 @@ void descriptor(std::vector<uint8_t>& ram, int n, uint32_t base, uint32_t limit,
 
 struct Cut { int stretch = -1; int64_t length = 0; } cut;  // ends a program early, to find the place where a difference begins
 int failed_stretch = 0;
-struct Count { uint64_t programs = 0, instructions = 0, faults = 0, restarts = 0; };
+struct Count { uint64_t programs = 0, instructions = 0, faults = 0, restarts = 0, breaks = 0, steps = 0, given_up = 0; };
 
 const char* different_fpu(const Fpu& a, const Fpu& b) {  // null: they are the same
     if (a.control != b.control) return "control word";
@@ -436,7 +440,11 @@ const char* different_fpu(const Fpu& a, const Fpu& b) {  // null: they are the s
     return nullptr;
 }
 
-bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
+// Breakpoints: none; the same way in both machines; or in `b` one instruction at a time. Then the elements of repeated instructions
+// count, so the numbers of instructions are different, and `b` runs until it is where `a` is.
+enum Breakpoints { NONE, BOTH, STEPS };
+
+bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show, Breakpoints breakpoints) {
     std::mt19937 rng{seed};
     const Kind kind = Kind(seed % KINDS);
     const bool paging = kind != REAL && seed / KINDS % 2, code32 = kind != REAL && kind != MIXED;
@@ -474,15 +482,23 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
     }
     ram[kHandlers] = 0xCF;
     ram[kHandlers + 8] = 0xF4;
+    if (breakpoints != NONE && kind != REAL) {  // these load DR7 anew like Windows XP, and the first one lets the instruction run
+        static constexpr uint8_t kBreak[] = {0x50, 0x0F, 0x21, 0xF8, 0x0F, 0x23, 0xF8, 0x58, 0x81, 0x4C, 0x24, 0x08, 0, 0, 1, 0, 0xCF}, kIrq[] = {0x50, 0x0F, 0x21, 0xF8, 0x0F, 0x23, 0xF8, 0x58, 0xCF};
+        std::memcpy(&ram[kHandlers + 0x10], kBreak, sizeof kBreak);
+        std::memcpy(&ram[kHandlers + 0x30], kIrq, sizeof kIrq);
+        put32(ram, kIdt + 8, 4 * 8 << 16 | (kHandlers + 0x10));
+        put32(ram, kIdt + 0x20 * 8, 4 * 8 << 16 | (kHandlers + 0x30));
+    }
     if (paging) {  // the same addresses, but some pages are missing or read-only
         put32(ram, kPages, (kPages + 0x1000) | 0x67);
         for (uint32_t n = 0; n < 1024; n++) {
             uint32_t rights = 7;
             if (n >= kData >> 12 && n < (kStack >> 12)) rights = n % 16 == 5 ? 0 : n % 16 == 6 ? 5 : 7;
+            if (breakpoints == STEPS) rights |= 0x20;  // "accessed": decoding looks a bit ahead, sometimes into the next page
             put32(ram, kPages + 0x1000 + n * 4, n << 12 | rights);
         }
     }
-    uint32_t regs[8], flags = 0, cr0 = 0;
+    uint32_t regs[8], dr[8] = {}, flags = 0, cr0 = 0;
     Fpu fpu;
     const auto new_registers = [&] {
         fpu.init();
@@ -497,6 +513,12 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
         if (!code32 && (unreal || seed % 2)) for (const int r : {EBX, ESI, EDI, EBP}) regs[r] |= (unreal || seed % 4 == 1 ? rng() % 3 : rng()) << 16;  // 16-bit addresses leave that out
         regs[ESP] = kind == REAL ? (seed % 4 ? 0x8000 : 0x10) | rng() << 16 : kStack + 0x8000;
         flags = F_IF | (rng() & 0x8D5);
+        if (breakpoints == NONE) return;
+        for (int n = 0; n < 4; n++) {  // on code, sometimes where there is none, and seldom on data
+            const bool data = rng() % 24 == 0;
+            dr[n] = data ? kData + rng() % 0x4000 : rng() % 8 ? uint32_t(kCode + p.starts[rng() % p.starts.size()]) : rng() % 0x8000;
+            dr[7] = (dr[7] & ~(0xF0000u << 4 * n | 3u << 2 * n)) | (data ? (rng() % 2 ? 0xDu : 0xFu) << (16 + 4 * n) : 0) | (rng() % 4) << 2 * n;
+        }
     };
     const auto start = [&](Machine& m, size_t at) {  // somewhere in the program, with good segments and pointers
         static const Insn none{};
@@ -522,10 +544,13 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
         std::memcpy(m.r, regs, sizeof regs);
         m.eip = uint32_t(kCode - code_base + at);
         m.set_eflags(flags, ~0u);
+        if (breakpoints != NONE) for (const int n : {0, 1, 2, 3, 6, 7}) m.set_dr(n, dr[n]);
     };
     const auto begin = [&](Machine& m, size_t at) {
-        m.reset();
         m.irq_line = false;
+        m.halted = true;  // run() only takes notice of a stop() that the last program has left, maybe in one machine only
+        m.run(1);
+        m.reset();
         m.reads = m.written = m.outside = 0;
         m.ram() = ram;
         m.gdtr = {kGdt, 0xFF};
@@ -559,20 +584,33 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show) {
         if (rng() % 8 == 0) { a.set_irq(true); b.set_irq(true); }
         if (stretch == cut.stretch) length = cut.length;
         const uint32_t from = b.eip;
-        const uint64_t na = a.run(length), nb = b.run(length);
+        const uint64_t na = a.run(length);
+        uint64_t nb = 0;
+        bool cut_up = false;  // a repeated instruction ran in pieces. It may have billions of them, or overwrite itself: then the two can't meet any more
+        if (breakpoints != STEPS) nb = b.run(length);
+        else for (int k = 0; k < 400000 && !(a.eip == b.eip && !std::memcmp(a.r, b.r, 32) && a.written == b.written && a.reads == b.reads && a.halted == b.halted && a.get_eflags() == b.get_eflags() && a.dr[6] == b.dr[6] && !different_fpu(a.fpu, b.fpu) && a.ram() == b.ram()); k++) {
+            const uint32_t eip = b.eip, left = b.r[ECX];
+            b.run(1);
+            cut_up |= b.eip == eip && b.r[ECX] != left;
+            if (b.halted || b.shutdown) break;
+        }
+        if (breakpoints == STEPS) { nb = na; b.inhibit = a.inhibit; }  // it may still stand behind a MOV SS where the other one has passed by in a loop
         count.instructions += na;
+        count.breaks += a.dr[6] & 15 ? 1 : 0;
         // The compiler may look at the page tables twice. That only shows if the program has made them point to where there is no memory
         const bool tables_outside = a.outside != b.outside && paging && lost(b);
         const bool same = na == nb && !std::memcmp(a.r, b.r, 32) && a.eip == b.eip && a.get_eflags() == b.get_eflags() && a.seg[DS].base == b.seg[DS].base && a.seg[CS].sel == b.seg[CS].sel &&
-                          !different_fpu(a.fpu, b.fpu) && a.reads == b.reads && a.written == b.written && (a.outside == b.outside || tables_outside) && a.halted == b.halted && a.shutdown == b.shutdown && a.cr2 == b.cr2 && a.ram() == b.ram();
+                          !different_fpu(a.fpu, b.fpu) && a.reads == b.reads && a.written == b.written && (a.outside == b.outside || tables_outside || breakpoints == STEPS) && a.halted == b.halted && a.shutdown == b.shutdown && a.cr2 == b.cr2 && a.dr[6] == b.dr[6] && a.dr[7] == b.dr[7] && a.ram() == b.ram();
+        if (!same && cut_up) { count.given_up++; return true; }
         if (!same) {
             failed_stretch = stretch;
             if (cut.length) std::printf("  the first difference is in or after the code at %x. Length %lld. Everything that is different then:\n", from - p.entry, (long long)length);
-            std::printf("FAIL program %u (segments %d, paging %d), stretch %d: %llu / %llu instructions\n", seed, kind, paging, stretch, (unsigned long long)na, (unsigned long long)nb);
+            std::printf("FAIL program %u (segments %d, paging %d, breakpoints %d), stretch %d: %llu / %llu instructions\n", seed, kind, paging, breakpoints, stretch, (unsigned long long)na, (unsigned long long)nb);
             static const char* const kNames[] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
             for (int k = 0; k < 8; k++) if (a.r[k] != b.r[k]) std::printf("  %s %08x, right is %08x\n", kNames[k], a.r[k], b.r[k]);
             std::printf("  EIP %x / %x (code %x), EFLAGS %x / %x, CS %x / %x, halted %d / %d, ports %x / %x\n", a.eip, b.eip, a.eip - p.entry, a.get_eflags(), b.get_eflags(), a.seg[CS].sel, b.seg[CS].sel, a.halted, b.halted, a.written, b.written);
             if (const char* what = different_fpu(a.fpu, b.fpu)) std::printf("  x87: %s, control %x, status %x / %x\n", what, b.fpu.control, a.fpu.status_word(), b.fpu.status_word());
+            std::printf("  DR0 %x DR1 %x DR2 %x DR3 %x DR6 %x / %x DR7 %x / %x\n", a.dr[0], a.dr[1], a.dr[2], a.dr[3], a.dr[6], b.dr[6], a.dr[7], b.dr[7]);
             std::printf("  port reads %u / %u, accesses outside %u / %u, CR2 %x / %x, DS %x / %x\n", a.reads, b.reads, a.outside, b.outside, a.cr2, b.cr2, a.seg[DS].base, b.seg[DS].base);
             for (size_t k = 0; k < kRam; k++) if (a.ram()[k] != b.ram()[k]) { std::printf("  memory %zx: %02x / %02x\n", k, a.ram()[k], b.ram()[k]); break; }
             if (show) { if (FILE* f = std::fopen("test_jit.bin", "wb")) { std::fwrite(p.code.data(), 1, p.code.size(), f); std::fclose(f); std::printf("  the code is in test_jit.bin: ndisasm -b %d, main part at %zx\n", code32 ? 32 : 16, p.main); } }
@@ -606,7 +644,12 @@ int main(int argc, char** argv) {
             compiled = a.use_jit(seed % 4 ? 1 : 2 + seed / 4 % 2);
             if (compiled) a.jit->mode = Jit::Mode(seed / 8 % 3);
             a.look_every = 0;
-            return run(seed, a, b, count, argc > 2);
+            a.always_step = a.quiet = b.always_step = b.quiet = false;
+            if (!run(seed, a, b, count, argc > 2, seed % 6 == 5 ? BOTH : NONE)) return false;
+            if (seed % 6 != 4) return true;
+            a.quiet = b.quiet = b.always_step = true;
+            count.steps++;
+            return run(seed, a, b, count, argc > 2, STEPS);
         };
         if (!test()) {
             bad++;
@@ -621,7 +664,8 @@ int main(int argc, char** argv) {
 #endif
         if (compiled) { blocks = a.jit->blocks; links = a.jit->linked; }
     }
-    std::printf("%llu programs, %llu instructions, %llu exceptions, %llu restarts, %llu compiled blocks, %llu links: %s\n", (unsigned long long)count.programs, (unsigned long long)count.instructions,
-                (unsigned long long)count.faults, (unsigned long long)count.restarts, (unsigned long long)blocks, (unsigned long long)links, bad ? "FAILED" : "all equal");
+    if (count.given_up > 3 + count.steps / 500) { std::puts("FAIL: too many programs without a result"); bad++; }
+    std::printf("%llu programs, %llu of them step by step (%llu without a result), %llu instructions, %llu exceptions, %llu breakpoints seen, %llu restarts, %llu compiled blocks, %llu links: %s\n", (unsigned long long)count.programs, (unsigned long long)count.steps, (unsigned long long)count.given_up, (unsigned long long)count.instructions,
+                (unsigned long long)count.faults, (unsigned long long)count.breaks, (unsigned long long)count.restarts, (unsigned long long)blocks, (unsigned long long)links, bad ? "FAILED" : "all equal");
     return bad ? 1 : 0;
 }

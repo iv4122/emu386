@@ -28,7 +28,7 @@ void Cpu::reset() {
     cr2 = cr3 = cr4 = 0;
     std::memset(dr, 0, sizeof dr);
     dr[6] = 0xFFFF0FF0;
-    set_dr7(0);
+    set_dr(7, 0);
     fpu.reset();
     msr_tr12 = msr_events = 0;
     tsc_offset = counter[0] = counter[1] = 0;
@@ -78,7 +78,7 @@ void Cpu::state(StateIo& s) {
         s(mxcsr, directory, msr);
     }
     if (!s.loading) return;
-    set_dr7(dr[7]);
+    set_dr(7, dr[7]);
     update_mode();
     event = 1;
     flush_code();
@@ -144,7 +144,8 @@ void Cpu::set_eflags(uint32_t value, uint32_t mask) {
     const uint32_t old = eflags, v = (get_eflags() & ~mask) | (value & mask);
     f.set(v);
     eflags = (v & ~F_ARITH) | 2;
-    if (!watching_) eflags &= ~F_RF;  // it only matters to breakpoints
+    if (!watching_ && !code_breaks_) eflags &= ~F_RF;  // it only matters to breakpoints
+    else if (eflags & F_RF) event = 1;                 // and only to the next instruction
     if ((old ^ eflags) & F_AC) update_mode();
     if (eflags & F_TF || (irq_line && eflags & F_IF)) event = 1;
 }
@@ -208,11 +209,41 @@ bool Cpu::read_directories(uint32_t at, uint64_t (&to)[4]) {
     return true;
 }
 
-void Cpu::set_dr7(uint32_t value) {
-    dr[7] = (value & 0xFFFF23FF) | 0x400;
-    watching_ = value & 0xFF;
-    flush_tlb();
-    if (watching_) event = 1;
+// Windows XP's product activation keeps breakpoints on code where there is none, and the kernel loads the registers anew with every
+// system call. So this has to be quick, and the program must run at full speed everywhere else.
+void Cpu::set_dr(int n, uint32_t value) {
+    dr[n] = n == 7 ? (value & 0xFFFF23FF) | 0x400 : n == 6 ? (value & 0xE00F) | 0xFFFF0FF0 : value;
+    if (n == 6) return;
+    const bool before = data_breaks_;
+    data_breaks_ = code_breaks_ = false;
+    for (int k = 0; k < 4; k++)
+        if (dr[7] >> (2 * k) & 3) (dr[7] >> (16 + 4 * k) & 3 || always_step ? data_breaks_ : code_breaks_) = true;
+    if (data_breaks_) code_breaks_ = false;
+    watching_ = data_breaks_;  // near the others, run() switches it on
+    if (data_breaks_ != before) flush_tlb();
+    if (code_breaks_) forget_break_pages();
+    if (watching_ || code_breaks_) event = 1;
+}
+
+bool Cpu::code_break_in_page(uint32_t la) const {
+    for (int n = 0; n < 4; n++)
+        if (dr[7] >> (2 * n) & 3 && !(dr[7] >> (16 + 4 * n) & 3) && !((dr[n] ^ la) >> 12)) return true;
+    return false;
+}
+
+// Then find_block() sees when the program enters one of them.
+void Cpu::forget_break_pages() {
+    bool known = false;
+    for (int n = 0; n < 4; n++) {
+        CodePage& p = code_tlb[CodePage::slot(dr[n])];
+        if (!p.key || (p.key ^ dr[n]) >> 12 || !code_break_in_page(dr[n])) continue;
+        p.key = 0;
+        known = true;
+    }
+    if (!known) return;
+    code_page = 1;
+    new_epoch();
+    update_tag();
 }
 
 void Cpu::set_a20(bool open) {
@@ -663,6 +694,10 @@ const Insn* Cpu::find_block() {
     const uint32_t page = la & ~0xFFFu, key = page | CodePage::VALID | (cpl == 3 ? CodePage::USER : 0);
     CodePage& known = code_tlb[CodePage::slot(la)];
     if (known.key != key) {
+        if (EMU_UNLIKELY(code_breaks_ && !watching_) && code_break_in_page(la)) {
+            event = 1;
+            return nullptr;
+        }
         const uint32_t phys = translate(nullptr, la, false, cpl == 3) & ~0xFFFu;
         if (known.key) {  // compiled code must not know more pages than this table, so that it does the same as the interpreter
             new_epoch();
@@ -785,6 +820,12 @@ uint64_t Cpu::run(int64_t instructions) {
                 event = 1;
                 continue;
             }
+            if (code_breaks_ && !halted) {
+                const bool near = code_break_in_page(seg[CS].base + eip);
+                if (watching_ && !near) forget_break_pages();
+                watching_ = near;
+                if (!near) eflags &= ~F_RF;
+            }
             if ((eflags & F_TF || watching_) && !halted) {
                 const bool trace = eflags & F_TF;
                 uint32_t why = 0;
@@ -798,6 +839,8 @@ uint64_t Cpu::run(int64_t instructions) {
                     if (inhibit == TRAPS) continue;
                     why = watch_hits_ | (trace && !interrupted_ ? DR6_BS : 0);  // INT n switches tracing off for itself
                     event = 1;
+                } else {
+                    budget--;  // nothing has run, but a breakpoint at the beginning of its own handler would never end
                 }
                 if (why) {
                     dr[6] |= why;

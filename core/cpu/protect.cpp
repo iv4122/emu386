@@ -453,7 +453,7 @@ void Cpu::switch_task(const Insn* i, uint16_t sel, const Descriptor& d, Switch w
     tss_sel = sel;
     tss32 = to.size == 4;
     cr0 |= CR0_TS;
-    set_dr7(dr[7] & ~0x155u);  // breakpoints of the old task
+    set_dr(7, dr[7] & ~0x155u);  // breakpoints of the old task
     if (cr0 & CR0_PG) {
         set_cr3(i, new_cr3);
     }

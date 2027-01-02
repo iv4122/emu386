@@ -573,6 +573,19 @@ void pentium3() {
 
 // tests/pmode/*.asm print the results of protected-mode cases. The expected text comes from Bochs.
 // The quick x87 instructions for compiled code against the exact ones, which tests/x87 compares with a real processor
+// A breakpoint on the first instruction of its own handler calls the handler for ever. A real PC hangs then, but run() must come back,
+// otherwise nobody can switch the PC off any more.
+void endless_breakpoint() {
+    Machine m;
+    m.handler(1, 0x1000, 0);
+    m.put(0x10000, {0xCF});  // iret
+    m.start(0x1000, 0);
+    m.set_dr(0, 0x10000);
+    m.set_dr(7, 2);
+    EQUAL(m.run(1000), 1000);
+    CHECK(m.dr[6] & 1 && m.eip == 0);
+}
+
 void fast_fpu_instructions() {
     Machine a(1u << 20, Model::PentiumIII), b(1u << 20, Model::PentiumIII);
     std::mt19937_64 rng{1};
@@ -816,6 +829,7 @@ int main(int argc, char** argv) {
     memory(false);
     memory(true);
     pentium3();
+    endless_breakpoint();
     fast_fpu_instructions();
     protected_mode(argv[1], argv[2]);
     protected_mode(argv[3], argv[4]);

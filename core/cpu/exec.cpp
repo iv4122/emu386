@@ -927,7 +927,7 @@ template <int Place> H(h_arpl) {  // writes only if something changes, so a read
 enum { CONTROL, DEBUG, TEST };
 EMU_INLINE int debug_register(Cpu& c, const Insn* i) {
     if (c.dr[7] & 1u << 13) {  // the debugger protects its registers
-        c.set_dr7(c.dr[7] & ~(1u << 13));
+        c.set_dr(7, c.dr[7] & ~(1u << 13));
         c.dr[6] |= 1u << 13;
         c.fault(i, EX_DB);
     }
@@ -948,9 +948,7 @@ H(h_mov_to_ctl) {
     privileged(c, i);
     const u32 v = get<u32>(c, i->rm);
     if (i->imm2 == DEBUG) {
-        const int n = debug_register(c, i);
-        if (n == 7) c.set_dr7(v);
-        else c.dr[n] = n == 6 ? (v & 0xE00F) | 0xFFFF0FF0 : v;
+        c.set_dr(debug_register(c, i), v);
     } else if (i->imm2 == TEST) c.tr[i->aux] = v;
     else if (i->aux == 0) c.set_cr0(i, v);
     else if (i->aux == 2) c.cr2 = v;
@@ -1113,6 +1111,7 @@ void resolve_flags(Cpu& c, u32 a, u32 b, u32 r, u32 kind) {
 void dispatch(Cpu& c, const Insn*) {
     if (c.budget <= 0 || c.event) return;
     const Insn* n = c.find_block();
+    if (EMU_UNLIKELY(!n)) return;
     [[clang::musttail]] return n->fn(c, n);
 }
 

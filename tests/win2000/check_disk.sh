@@ -21,6 +21,6 @@ ntfsinfo -m "$loop" > "$work/info" 2>&1 && ! grep -q 'Volume Flags:.*DIRTY' "$wo
     echo "ok    disk marked clean, $(awk '/Volume Size in Clusters/ { all = $NF } /Free Clusters/ { free = $3 } END { print int((all - free) * 4 / 1024) }' "$work/info") MB used" ||
     { echo "FAIL  disk check"; cat "$work/info" "$work/fix" | tail -30; bad=1; }
 there() { ntfsls -f -p "$1" "$loop" 2> /dev/null | grep -qix "$2" || { echo "FAIL  missing: $1/$2"; bad=1; }; }
-there '/WINNT/system32' ntoskrnl.exe; there '/Program Files/CPU-Z' cpuz.exe; there '/Documents and Settings/All Users/Desktop' CPU-Z.lnk
+there "/${WINDOWS:-WINNT}/system32" ntoskrnl.exe; there '/Program Files/CPU-Z' cpuz.exe; there '/Documents and Settings/All Users/Desktop' CPU-Z.lnk
 losetup -d "$loop"
 exit ${bad:-0}
