@@ -68,6 +68,11 @@ class SettingsActivity : BaseActivity() {
             line(title, cards.firstOrNull { it.first == now }?.second ?: now) { choose(title, cards.map { it.second }, cards.indexOfFirst { it.first == now }) { hardware { set(cards[it].first) } } }
         card("Graphics card", VIDEO, image.video) { image.video = it }
         card("Sound card", SOUND, image.sound) { image.sound = it }
+        if (image.sound != "none") line("Microphone", MICROPHONE[if (image.microphone) 1 else 0]) {
+            choose("Microphone", MICROPHONE, if (image.microphone) 1 else 0) { n ->
+                if (n == 0) change { image.microphone = false } else askForMicrophone { allowed -> change { image.microphone = allowed } }
+            }
+        }
         card("Network", NETWORK, image.network) { image.network = it }
         card("USB", USB, image.usb) { image.usb = it }
         if (image.usb != "none") line("Touch", TOUCH.firstOrNull { it.first == image.touch }?.second ?: image.touch) {
@@ -104,6 +109,7 @@ class SettingsActivity : BaseActivity() {
         val VIDEO = listOf("cirrus" to "Cirrus Logic GD5446, up to 1024x768 in color", "vga" to "VGA, 640x480 with 16 colors")
         val KINDS = mapOf("win98" to "Pentium, for Windows 98 and DOS", "nt" to "Pentium III with ACPI, for Windows 2000 and XP")
         val SOUND = listOf("sb16" to "Sound Blaster 16, for Windows 98 and DOS", "ac97" to "Intel AC'97, for Windows 2000 and XP", "none" to "None, only the PC speaker")
+        val MICROPHONE = listOf("Off: the PC records silence", "On: this phone's microphone, only while the PC records")
         val NETWORK = listOf("none" to "Off", "rtl8029" to "On: Realtek RTL8029, goes through this phone's connection")
         val USB = listOf("uhci" to "On: exact touches and a USB stick", "none" to "Off")
         val TOUCH = listOf("direct" to "The pointer goes to the finger", "touchpad" to "Like the touchpad of a laptop")

@@ -13,6 +13,7 @@
 #include "../devices/fwcfg.h"
 #include "../devices/ide.h"
 #include "../devices/keyboard.h"
+#include "../devices/microphone.h"
 #include "../devices/pci.h"
 #include "../devices/pic.h"
 #include "../devices/pit.h"
@@ -124,6 +125,7 @@ public:
     SystemCpu cpu;
     Clock clock;
     Audio audio;
+    Microphone microphone;
     Pic pic;
     Pit pit;
     Dma dma;

@@ -1,6 +1,7 @@
 // Between the machine, which makes sound in its own time, and the loudspeaker, which needs it in real time. Keeps a small
 // reserve, and plays up to 1% faster or slower to hold it: the two clocks are never exactly equal.
 // push() belongs to the machine's thread, pull() to the thread of the loudspeaker. Neither ever waits.
+// Another one of them brings the sound of the phone's microphone to the machine, with the two sides exchanged.
 #pragma once
 #include <atomic>
 #include <cstddef>
@@ -16,6 +17,7 @@ public:
     // Always fills `out`. False: it has been silent for some seconds, and pulling can end until push() asks for it.
     bool pull(int16_t* out, size_t frames);
     void pulling(bool on) { pulling_ = on; }
+    void forget() { read_ = written_.load(); playing_ = in_gap_ = false; }  // what has not been pulled yet. On the thread that pulls
 
     uint32_t gaps() const { return gaps_; }        // how often there was nothing left to play
     uint32_t missing_ms() const { return uint32_t(missing_ * 1000 / kRate); }  // how long all gaps together were

@@ -68,6 +68,9 @@ Sound Blaster 16, in a PC for Windows 2000 or XP it is an Intel AC'97.
 
 - **Network** is off until you switch it on, because these old systems get no security updates. It uses the phone's connection. Windows finds the
   card at the next start, and may ask for its CD once. Nothing from outside can connect to the PC.
+- **Microphone:** the PC can record with the phone's microphone, for example with *Sound Recorder* in Windows 98, 2000 and XP. It is off until you
+  switch it on for this PC, in its *Settings* or in the menu while it runs, and Android asks you too. Even then the app opens it only while
+  a program in the PC records, and never while the PC is not on the screen. Nothing has to be set in Windows.
 - **DOS:** games find the Sound Blaster at port 220h, IRQ 5, DMA 1 and 5.
 - **USB** brings the pointer that follows your finger, and a socket for a **USB stick**: a disk image (.img) that you choose in the *Settings* or
   put in while the PC runs. DOS and Linux can read and write it. **Windows 98 finds the stick, but has no driver for it on its CD.**
@@ -142,6 +145,12 @@ wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/winxp/progr
 tools/phone_windows.sh windows-xp                      # the app, as with Windows 98
 ```
 The user is *User*, without a password.
+
+**The microphone:** `--microphone FILE.wav` lets the command-line program hear a sound file (48000 Hz, 16 bits). Two checks with a tone:
+```
+wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/windows/record.sh ~/build/emu386/x64/emu386 images build/record'  # Sound Recorder in all three Windows, one minute
+tools/phone_record.sh windows-98-se windows-2000 windows-xp   # the same in the app. Nobody listens to the room, the app makes the tone itself
+```
 
 **Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `test` (compiler against interpreter), `push`, `run`,
 `sound` (starts an image in real time and counts gaps in the sound), `speed` (Linux works for 10 minutes), `clean`.

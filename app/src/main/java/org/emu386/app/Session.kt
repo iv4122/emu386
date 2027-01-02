@@ -39,7 +39,7 @@ object Session {
             if (!resume) new.forgetSession()
             val second = library.find(new.second)
             val now = System.currentTimeMillis()
-            val options = JSONObject().put("folder", new.folder.path).put("mips", new.mips).put("interpret", if (new.interpret) 1 else 0)
+            val options = JSONObject().put("folder", new.folder.path).put("mips", new.mips).put("interpret", if (new.interpret) 1 else 0).put("microphone", if (new.microphone) 1 else 0)
                 .put("time", (now + TimeZone.getDefault().getOffset(now)) / 1000)
                 .put("second", second?.folder?.path ?: "")
                 .put("cd", library.medium(new.cd)?.path ?: "").put("floppy", library.medium(new.floppy)?.path ?: "").put("stick", library.medium(new.stick)?.path ?: "")
@@ -52,7 +52,7 @@ object Session {
 
     // Keeps the session in a file, so that it survives when Android ends the app.
     private fun keep(image: PcImage): String? {
-        Native.pause(true)
+        Native.pause(true, false)
         Native.screenshot(image.preview.path)
         return Native.saveState(image.state.path, "")
     }
@@ -64,7 +64,14 @@ object Session {
         work<String?>({}) { keep(image) }
     }
     fun resume() {
-        if (image != null) work<Unit>({}) { Native.pause(false) }
+        val image = image ?: return
+        work<Unit>({}) { Native.pause(false, image.microphone) }
+    }
+    fun microphone(on: Boolean) {
+        val image = image ?: return
+        image.microphone = on
+        image.save()
+        work<Unit>({}) { Native.microphone(on) }
     }
 
     /** Renews the picture in the list. Now and then while the machine runs, because at the end its screen is usually black. */
@@ -87,7 +94,7 @@ object Session {
         this.image = null
         held.clear()
         work<Unit>({ done() }) {
-            Native.pause(true)
+            Native.pause(true, false)
             Native.screenshot(image.preview.path)
             running = null
             Native.stop()

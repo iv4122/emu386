@@ -14,7 +14,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) and M11 (Pentium III, ACPI, faster JIT) too. M12 (Windows 2000) as well, and M13 (Windows XP) on 2027-01-02. M10 (real USB devices) is optional and waits. Next are M17 (microphone) and M18 (camera). Version 18, 2027-01-02. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) and M11 (Pentium III, ACPI, faster JIT) too. M12 (Windows 2000) as well, and M13 (Windows XP) on 2027-01-02. M10 (real USB devices) is optional and waits. M17 (microphone) works too; only the test with a real voice is missing. Next is M18 (camera). Version 19, 2027-01-02. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -470,6 +470,20 @@ Passed on 2027-01-02. Windows XP Professional SP3 installs from its CD on the PC
 | PCs for Windows 98 and 2000 | Unchanged: complete installations on the PC and on the phone give the same disks as before |
 
 - **All times side by side:** [docs/TIMES.md](docs/TIMES.md).
+
+### M17 results
+
+**2027-01-02: everything works except for one check that only a person can make: to speak into the phone.**
+
+| Check | Result |
+|---|---|
+| A tone into both sound cards, recorded by a DOS program at 11,111, 16,000 and 22,050 samples/s, with and without DMA | The right pitch, length and loudness; a second tone that is too high for these recordings is filtered out |
+| Sound Recorder in Windows 98, 2000 and XP on the PC | Records the tone and plays it again. The card puts exactly 700 Hz into the memory, for the whole recording |
+| The same in the app on the phone, with a tone that the app makes itself | All three record it. Silence while the microphone is off |
+| A voice, through the phone's own microphone | **Still to be tried by the user**, who also has to allow it in Android |
+| Off unless switched on | Setting for each PC, off at first and after an import. Without Android's permission it stays off, and the app says so |
+| Silent as soon as the app is not visible | The PC stops then, and it stops listening a second after each recording (seen with the app's own tone). That the phone's microphone really closes, Android's green dot will show in the test with a voice |
+| The images stay as they are | With the microphone off, memory and disk of all three Windows are the same as in version 0.12 to the last byte, even while they record |
 
 ## 7. Speed targets
 

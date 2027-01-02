@@ -21,6 +21,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 14 | M11: Pentium III, ACPI, faster compiler | done, **M11 passed** |
 | 15 | M12: Windows 2000 | done, **M12 passed** |
 | 16 | M13: Windows XP | done, **M13 passed** |
+| 17 | M17: the phone's microphone | done, one check left for the user: a real voice |
 
 ---
 
@@ -712,3 +713,40 @@ The power button shuts Windows down in 1.5 s and leaves a clean disk.
 | Start of the trial XP on the phone, first 40 s of guest time | **13.3 s, before 43.4 s**. 230 to 250 million instructions per second all the time |
 
 **Result:** M13 is passed, and with it stage C. Next are M17 and M18, the phone's microphone and camera, as the user has decided. Then comes M14, the Voodoo 2 card.
+
+## Iteration 17 - The phone's microphone (M17) (2027-01-02)
+
+**Done**
+- **Both sound cards can record now** (`core/devices/microphone.{h,cpp}`). Programs in the PC could always record, but they got silence. Now the sound of a microphone arrives there, converted to the
+  speed that the program wants. What is too high for that speed is filtered out first, because it would come back as a wrong, lower tone.
+- **The volume settings of the cards count:** the switch for the input, its volume, the amplifier and "mute".
+- **The phone's microphone** (`host/android/phone_microphone.{h,cpp}`). It is only open while a program in the PC records, and closes a second later. Android shows its green dot only then.
+- **Off at first, for every PC.** It is switched on in the *Settings* or in the menu of the running PC, and Android asks too. An imported PC always has it off.
+- **Command-line program:** `--microphone FILE.wav` lets the PC hear a sound file.
+- **Tests:** four recordings in `tests/sound`, Sound Recorder in three Windows (`tests/windows/record.sh` on the PC, `tools/phone_record.sh` in the app), and five more checks in `tools/phone_app.sh`.
+- App version 0.13.
+
+**Findings**
+- *Windows 2000 recorded silence at first.* Its driver listens to the line input, not to the microphone input, as long as nobody chooses otherwise. So the phone's microphone is now connected to both inputs
+  of this card, and nothing has to be set in Windows.
+- *Windows changes the recording a little by itself.* Windows 98 adds one sample every 1/16 of a second. Windows 2000 always records at 48,000 samples/s and makes 222 samples out of 480 where 220.5 would be right, so
+  everything is 0.7 % lower. What the card had put into the memory was exact in both cases, so this is not a fault of the emulator. XP is exact.
+- *One recording on the phone began 0.1 s too late,* with 639 waves instead of 700. That was my test program: the one before it had left the card's input running in the middle of its list of buffers. Now it resets the card first.
+- *My mistakes:* a helper script would have deleted all floppy and CD images of the app if one name had been empty. It was stopped before it ran, and nothing was lost. And I changed the phone's setting "stay awake while charging"
+  without looking at it first. It is off now, which is its normal value.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Recording in DOS, both cards, three speeds, `tests/sound` | 15 of 15 sound checks passed, in all three builds |
+| PC tests in three builds, `tools/test.sh` | 23 of 23 passed in each |
+| Sound Recorder on the PC: length and pitch of what it plays | Windows 98: 3.25 s, 699.5 Hz. Windows 2000: 3.25 s, 695.3 Hz. Windows XP: 3.00 s, 700 Hz. 700 Hz were spoken |
+| Microphone off, compared with version 0.12 after the same steps with a recording | State (34, 131 and 157 MB) and disk of all three Windows are the same, except for the 8 bytes of a random number |
+| Sound Recorder in the app, all three Windows, `tools/phone_record.sh` | Silence when off, the tone when on, it plays it again, and the PC stops listening. No gap in the sound |
+| The phone's own microphone during all these tests | Was never opened |
+| Android's permission refused, in the settings and at the start of a PC | The setting goes back to off, and the app explains where to change that |
+| The app itself, `tools/phone_app.sh` | All passed |
+| A real voice | **Not tried yet.** I don't give myself this permission, and I don't record the room |
+
+**Looking ahead to M18:** the CD of Windows XP SP3 has Microsoft's driver for standard USB cameras (`usbvideo.sys`), and setup copies it to the disk. So the first question of M18 has a good answer.

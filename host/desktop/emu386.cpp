@@ -46,6 +46,7 @@ Options:
   --no-internet     the network has a router, but nothing behind it. Every run is the same then
   --local           for tests: 10.0.2.2 in the network leads to this PC itself
   --wav FILE        write everything that can be heard into a sound file
+  --microphone FILE a sound file (48000 Hz, 16 bits) is heard by the microphone, again and again, while the guest records
   --firmware DIR    folder with bios.bin, bios-nt.bin, vgabios.bin and vgabios-cirrus.bin
   --bios-log        show the messages of the BIOS
   --now             with --commands: the PC's clock starts with the present time, not always with the same one
@@ -95,6 +96,26 @@ bool find_character(char c, uint16_t& code, bool& shift) {
     for (int n = 1; n < 58; n++) {
         if (n == 0x37) continue;  // * of the number pad
         if (c && (kPlain[n] == c || kShift[n] == c)) { code = uint16_t(n); shift = kPlain[n] != c; return true; }
+    }
+    return false;
+}
+
+// The left side of a sound file
+bool read_sound(const std::string& path, std::vector<int16_t>& to) {
+    std::vector<uint8_t> file;
+    if (!read_file(path, file) || file.size() < 44 || std::memcmp(file.data(), "RIFF", 4) || std::memcmp(&file[8], "WAVE", 4)) return false;
+    const auto number = [&](size_t at, size_t bytes) { uint32_t v = 0; std::memcpy(&v, &file[at], bytes); return v; };
+    size_t channels = 0;
+    for (size_t at = 12; at + 8 <= file.size();) {
+        const size_t size = number(at + 4, 4), data = at + 8;
+        if (!std::memcmp(&file[at], "fmt ", 4) && data + 16 <= file.size()) {
+            channels = number(data + 2, 2);
+            if (number(data, 2) != 1 || number(data + 4, 4) != Microphone::kRate || number(data + 14, 2) != 16) return false;
+        } else if (!std::memcmp(&file[at], "data", 4) && channels) {
+            for (size_t n = data; n + 2 * channels <= std::min(file.size(), data + size); n += 2 * channels) to.push_back(int16_t(number(n, 2)));
+            return !to.empty();
+        }
+        at = data + size + size % 2;
     }
     return false;
 }
@@ -469,7 +490,7 @@ int main(int argc, char** argv) {
         else if (a == "--local") config.nat.local = true;
         else if (a == "--no-internet") config.nat.closed = true;
         else if (a.rfind("--", 0) == 0) {
-            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--network", "--usb", "--stick", "--profile", "--date"};
+            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--microphone", "--network", "--usb", "--stick", "--profile", "--date"};
             bool known = false;
             for (const char* k : kKnown) known |= a == k;
             if (!known || n + 1 == args.size()) return fail("bad option " + a + ", see --help");
@@ -534,6 +555,13 @@ int main(int argc, char** argv) {
     s.machine = std::make_unique<Machine>(std::move(config));
     if (!options["state"].empty() && !s.m().load_state(options["state"], error)) return fail(error);
     if (!options["wav"].empty() && !s.open_wav(options["wav"])) return fail(options["wav"] + ": " + std::strerror(errno));
+    if (!options["microphone"].empty()) {
+        std::vector<int16_t> sound;
+        if (!read_sound(options["microphone"], sound)) return fail("--microphone needs a .wav file with 48000 Hz and 16 bits");
+        s.m().microphone.connect([sound = std::move(sound), at = size_t(0)](int16_t* to, size_t count) mutable {
+            for (size_t n = 0; n < count; n++, at = (at + 1) % sound.size()) to[n] = sound[at];
+        });
+    }
     if (commands) {
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         for (std::string line; std::getline(std::cin, line);) {

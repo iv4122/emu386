@@ -8,14 +8,14 @@
 namespace emu {
 namespace {
 enum Controller { LIST = 0, CURRENT = 4, LAST = 5, STATUS = 6, LEFT = 8, NEXT = 0x0A, CONTROL = 0x0B, GLOBAL_CONTROL = 0x2C, GLOBAL_STATUS = 0x30, IN_USE = 0x34 };
-enum Codec { CAPABILITIES = 0x00, MASTER = 0x02, WAVE = 0x18, POWER = 0x26, EXTRAS = 0x28, EXTRAS_ON = 0x2A, OUTPUT_RATE = 0x2C, INPUT_RATE = 0x32, MAKER = 0x7C };
+enum Codec { CAPABILITIES = 0x00, MASTER = 0x02, MICROPHONE_VOLUME = 0x0E, WAVE = 0x18, RECORD_FROM = 0x1A, RECORD_GAIN = 0x1C, POWER = 0x26, EXTRAS = 0x28, EXTRAS_ON = 0x2A, OUTPUT_RATE = 0x2C, INPUT_RATE = 0x32, MAKER = 0x7C };
 constexpr int kCodecBytes = 256, kControllerBytes = 64;
 constexpr uint64_t kPicoseconds = 1000ull * kSecond;
 
 // Volumes and switches that exist, their bits and what they are after a reset
 constexpr struct { uint8_t at; uint16_t bits, first; } kVolumes[] = {
-    {MASTER, 0x9F1F, 0x8000}, {0x06, 0x801F, 0x8000}, {0x0A, 0x801E, 0x0000}, {0x0C, 0x801F, 0x8008}, {0x0E, 0x805F, 0x8008}, {0x10, 0x9F1F, 0x8808}, {0x12, 0x9F1F, 0x8808},
-    {0x14, 0x9F1F, 0x8808}, {0x16, 0x9F1F, 0x8808}, {WAVE, 0x9F1F, 0x8808}, {0x1A, 0x0707, 0x0000}, {0x1C, 0x8F0F, 0x8000}, {0x20, 0x8380, 0x0000}};
+    {MASTER, 0x9F1F, 0x8000}, {0x06, 0x801F, 0x8000}, {0x0A, 0x801E, 0x0000}, {0x0C, 0x801F, 0x8008}, {MICROPHONE_VOLUME, 0x805F, 0x8008}, {0x10, 0x9F1F, 0x8808}, {0x12, 0x9F1F, 0x8808},
+    {0x14, 0x9F1F, 0x8808}, {0x16, 0x9F1F, 0x8808}, {WAVE, 0x9F1F, 0x8808}, {RECORD_FROM, 0x0707, 0x0000}, {RECORD_GAIN, 0x8F0F, 0x8000}, {0x20, 0x8380, 0x0000}};
 }  // namespace
 
 Ac97::Ac97(Machine& m) : m_(m) {
@@ -108,8 +108,16 @@ void Ac97::step(int which) {
     const uint32_t frames = samples ? (samples + 1) / 2 : hertz / 1000;  // nothing: all buffers are empty
     uint8_t data[4 * 48] = {};
     if (reg[4] & 4) {  // the system lets the card use the memory
-        if (which == OUTPUT) m_.dma_read(e.address, data, samples * 2);
-        else m_.cpu.dma_write(e.address, data, samples * 2);
+        if (which == OUTPUT) {
+            m_.dma_read(e.address, data, samples * 2);
+        } else {
+            if (which == INPUT) {
+                int16_t heard[2 * 48];
+                m_.microphone.record(heard, frames, hertz, input_gain_);
+                for (uint32_t n = 0; n < 2 * frames; n++) { data[2 * n] = uint8_t(heard[n]); data[2 * n + 1] = uint8_t(heard[n] >> 8); }
+            }
+            m_.cpu.dma_write(e.address, data, samples * 2);
+        }
     }
     e.address += samples * 2;
     e.left = uint16_t(e.left - samples);
@@ -265,7 +273,12 @@ void Ac97::codec_write(int at, uint16_t v) {
 void Ac97::volumes() {
     const uint16_t master = codec_[MASTER / 2], wave = codec_[WAVE / 2];
     const bool on = !((master | wave) & 0x8000) && (codec_[POWER / 2] & 0x0E) == 0x0E;
+    const uint16_t from = codec_[RECORD_FROM / 2], record = codec_[RECORD_GAIN / 2];
+    const int boost = codec_[MICROPHONE_VOLUME / 2] & 0x40 ? 20 : 0;  // dB, not for the line input. The volume there is only for hearing oneself
+    const bool listens = !(record & 0x8000) && (codec_[POWER / 2] & 0x0D) == 0x0D;
     for (int side = 0; side < 2; side++) {
+        const int input = from >> (side ? 0 : 8) & 7;
+        input_gain_[side] = listens && (input == 0 || input == 4) ? int32_t(std::lround(std::pow(10, ((input ? 0 : boost) + 1.5 * (record >> (side ? 0 : 8) & 15)) / 20) * 65536)) : 0;
         const int shift = side ? 0 : 8, steps = (master >> shift & 31) + (wave >> shift & 31) - 8;  // of 1.5 dB, the loudest is +12
         gain_[side] = on ? int32_t(std::lround(std::pow(10, -1.5 * steps / 20) * 65536)) : 0;
     }

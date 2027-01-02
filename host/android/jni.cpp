@@ -7,6 +7,7 @@
 
 #include "machine/library.h"
 #include "machine/runner.h"
+#include "phone_microphone.h"
 #include "screen.h"
 #include "speaker.h"
 #include "util/json.h"
@@ -17,7 +18,8 @@ using namespace emu;
 namespace {
 
 std::shared_mutex mutex_;          // exclusive only while a machine is started or stopped
-std::unique_ptr<Speaker> speaker_;  // before the runner, which uses it until its end
+std::unique_ptr<Speaker> speaker_;  // these two before the runner, which uses them until its end
+std::unique_ptr<PhoneMicrophone> microphone_;
 std::unique_ptr<Runner> runner_;
 std::atomic<uint64_t> machine_number_ = 0;
 // One for each OpenGL thread: when the app goes from one PC to the next, the old and the new screen exist side by side.
@@ -69,6 +71,10 @@ std::unique_ptr<Disk> hard_disk(const std::string& folder, ImageInfo& info, std:
     return Disk::open(info.disk_path(), Disk::Changes::Keep, info.changes_path(), error);
 }
 
+void connect_microphone(Machine& m, bool on) {
+    m.microphone.connect(on ? [mic = microphone_.get()](int16_t* to, size_t count) { mic->listen(to, count); } : Microphone::Source());
+}
+
 std::string start(const std::string& options, std::vector<uint8_t> bios, std::vector<uint8_t> vga_bios) {
     std::string error;
     Json o;
@@ -99,6 +105,10 @@ std::string start(const std::string& options, std::vector<uint8_t> bios, std::ve
     r.thread_start = use_fast_cores;
     speaker_ = std::make_unique<Speaker>();
     r.sound = [s = speaker_.get()](const int16_t* samples, size_t frames) { s->play(samples, frames); };
+    microphone_ = std::make_unique<PhoneMicrophone>();
+    const bool microphone = o.get("microphone", 0.0) != 0;
+    microphone_->allow(microphone);
+    connect_microphone(*machine, microphone);
     runner_ = std::make_unique<Runner>(std::move(machine), std::move(r));
     machine_number_++;
     return "";
@@ -117,8 +127,20 @@ NATIVE(void, stop)(JNIEnv*, jobject) {
     std::unique_lock lock(mutex_);
     runner_.reset();
     speaker_.reset();
+    microphone_.reset();
 }
-NATIVE(void, pause)(JNIEnv*, jobject, jboolean on) { RUNNING(); runner_->pause(on); }
+// A PC that waits doesn't listen. `microphone`: the user lets this PC use it
+NATIVE(void, pause)(JNIEnv*, jobject, jboolean on, jboolean microphone) {
+    RUNNING();
+    runner_->pause(on);
+    microphone_->allow(!on && microphone);
+}
+NATIVE(void, microphone)(JNIEnv*, jobject, jboolean on) {
+    RUNNING();
+    microphone_->allow(on);
+    runner_->post([on = bool(on)](Machine& m) { connect_microphone(m, on); });
+}
+NATIVE(void, microphoneTone)(JNIEnv*, jobject, jint hertz) { RUNNING(); microphone_->tone(hertz); }
 NATIVE(void, reset)(JNIEnv*, jobject) { RUNNING(); runner_->post([](Machine& m) { m.request_reset(); }); }
 NATIVE(void, powerButton)(JNIEnv*, jobject) { RUNNING(); runner_->post([](Machine& m) { if (m.power) m.power->press_button(); }); }
 NATIVE(void, key)(JNIEnv*, jobject, jint code, jboolean down) {
@@ -166,7 +188,7 @@ NATIVE(jstring, status)(JNIEnv* env, jobject) {
     return text(env, std::string("{\"paused\":") + flag(s.paused) + ",\"off\":" + flag(s.off) + ",\"pointer\":" + flag(s.pointer) + ",\"mips\":" + std::to_string(s.mips) +
                          ",\"busy\":" + std::to_string(s.busy) + ",\"guest_ms\":" + std::to_string(s.guest_ms) + ",\"read\":" + std::to_string(s.sectors_read) +
                          ",\"written\":" + std::to_string(s.sectors_written) + ",\"resets\":" + std::to_string(s.resets) + ",\"sound_ms\":" + std::to_string(speaker_->queue().reserve_ms()) +
-                         ",\"sound_gaps\":" + std::to_string(speaker_->queue().gaps()) + "}");
+                         ",\"sound_gaps\":" + std::to_string(speaker_->queue().gaps()) + ",\"recording\":" + flag(microphone_->wanted()) + ",\"microphone_open\":" + flag(microphone_->open()) + "}");
 }
 // The screen as it is now, for the list of systems. False if there is nothing to see, for example after the PC has switched off.
 NATIVE(jboolean, screenshot)(JNIEnv* env, jobject, jstring path) {

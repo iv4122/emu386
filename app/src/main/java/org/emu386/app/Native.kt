@@ -4,10 +4,15 @@ package org.emu386.app
 object Native {
     init { System.loadLibrary("emu386") }
 
-    /** `options` is JSON: folder, second, cd, floppy, stick, state (paths, all but the first optional), time, mips, interpret (1: without the compiler). */
+    /** `options` is JSON: folder, second, cd, floppy, stick, state (paths, all but the first optional), time, mips, interpret (1: without the compiler), microphone (1: on). */
     external fun start(options: String, bios: ByteArray, vgaBios: ByteArray): String?
     external fun stop()
-    external fun pause(on: Boolean)
+    /** `microphone`: this PC may hear it when it goes on. While it is paused, the microphone is always closed. */
+    external fun pause(on: Boolean, microphone: Boolean)
+    /** Connects the phone's microphone to the sound card or pulls it out. It is only open while the PC records. */
+    external fun microphone(on: Boolean)
+    /** For tests: the PC hears a tone instead, and the microphone stays closed. 0: as usual. */
+    external fun microphoneTone(hertz: Int)
     external fun reset()
     /** The power button of a PC with ACPI. */
     external fun powerButton()

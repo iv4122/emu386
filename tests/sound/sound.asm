@@ -3,16 +3,27 @@
 ; 4 = 16 bits in stereo with DMA 5 again and again, 441 Hz left and 882 Hz right at 44100 samples/s. 5 = 8 bits without DMA, 500 Hz
 ; 6 = AC'97, 16 bits in stereo, 441 and 882 Hz at 44100 samples/s, in the middle a pause of 0.2 s, 7 = the same at 8000 samples/s without
 ; a pause, 200 and 400 Hz, and silence is recorded at the same time
+; These record the microphone for a second and then play what they have: a = AC'97 at 16000 samples/s, b = 16 bits at 22050 samples/s,
+; c = 8 bits at 11111 samples/s, d = the same without DMA. They also print how often the sound went from below to above zero
 ; Prints what the card answers, so that the text can be checked too.
 org 100h
 bits 16
 cpu 586
     fninit
     mov al, [82h]
-    sub al, '1'
-    and ax, 7
+    cmp al, 'a'
+    je record_ac97
+    ja .letter
+    sub al, '1' - 'b' + 7               ; 1 to 7 are 0 to 6, b to d are 7 to 9
+.letter:
+    sub al, 'b' - 7
+    and ax, 15
     cmp al, 5
-    jae ac97
+    jb .card
+    cmp al, 7
+    jb ac97
+    sub al, 2
+.card:
     push ax
     call reset
     call fm_detect
@@ -25,7 +36,7 @@ finish:
     int 21h
     mov ax, 4C00h
     int 21h
-table dw speaker, fm, eight, sixteen, direct
+table dw speaker, fm, eight, sixteen, direct, record_sixteen, record_eight, record_direct
 
 ; --- help
 
@@ -251,23 +262,9 @@ eight:
     pop cx
     loop .period
     call interrupts
-    mov al, 5                           ; DMA 1: from memory, once
-    out 0Ah, al
-    out 0Ch, al
-    mov al, 49h
-    out 0Bh, al
-    mov al, 0
-    out 2, al
-    out 2, al
-    mov ax, es
-    shr ax, 12
-    out 83h, al
-    mov ax, 10999
-    out 3, al
-    mov al, ah
-    out 3, al
-    mov al, 1
-    out 0Ah, al
+play_eight:
+    mov bl, 49h                         ; from memory, once
+    call dma1
     mov al, 0D1h
     call dsp
     mov al, 40h
@@ -282,9 +279,200 @@ eight:
     call dsp
 .wait:
     hlt
-    cmp word [count], 1
+    mov ax, [blocks]
+    cmp [count], ax
     jb .wait
     jmp report
+
+dma1:                                   ; bl = mode, for 11000 bytes at es:0
+    mov al, 5
+    out 0Ah, al
+    out 0Ch, al
+    mov al, bl
+    out 0Bh, al
+    mov al, 0
+    out 2, al
+    out 2, al
+    mov ax, es
+    shr ax, 12
+    out 83h, al
+    mov ax, 10999
+    out 3, al
+    mov al, ah
+    out 3, al
+    mov al, 1
+    out 0Ah, al
+    ret
+
+record_eight:
+    call buffer
+    call microphone
+    call interrupts
+    mov bl, 45h                         ; to memory, once
+    call dma1
+    mov al, 40h
+    call dsp
+    mov al, 166
+    call dsp
+    mov al, 24h
+    call dsp
+    mov al, 10999 & 255
+    call dsp
+    mov al, 10999 >> 8
+    call dsp
+.wait:
+    hlt
+    cmp word [count], 1
+    jb .wait
+    mov word [blocks], 2
+.play:
+    mov cx, 11000
+    xor si, si
+.signed:
+    xor byte [es:si], 80h
+    inc si
+    loop .signed
+    xor bx, bx
+    mov si, 1
+    mov cx, 10999
+    call waves_heard
+    mov cx, 11000
+    xor si, si
+.unsigned:
+    xor byte [es:si], 80h
+    inc si
+    loop .unsigned
+    jmp play_eight
+
+record_direct:                          ; 1193182 / 107 = 11151 samples/s, so it is a little too slow when it is played
+    call buffer
+    call microphone
+    cld
+    mov cx, 11000
+.next:
+    mov al, 0B0h                        ; channel 2 of the timer chip counts down once
+    out 43h, al
+    in al, 61h
+    and al, 0FCh
+    or al, 1
+    out 61h, al
+    mov al, 107
+    out 42h, al
+    mov al, 0
+    out 42h, al
+    mov al, 20h
+    call dsp
+    call answer
+    stosb
+.wait:
+    in al, 61h
+    test al, 20h
+    jz .wait
+    loop .next
+    call interrupts
+    jmp record_eight.play
+
+; Prints how often the samples go from below to above zero. Their highest bytes are at es:bx, one every si bytes, and there are cx + 1
+waves_heard:
+    xor bp, bp
+.next:
+    mov al, [es:bx]
+    add bx, si
+    test al, 80h
+    jz .same
+    test byte [es:bx], 80h
+    jnz .same
+    inc bp
+.same:
+    loop .next
+    mov ax, bp
+    mov al, ah
+    call print_byte
+    mov ax, bp
+    jmp print_byte
+
+microphone:                             ; on, and as loud as possible
+    mov si, .settings
+    mov cx, 3
+    mov dx, 224h
+.next:
+    lodsw
+    out dx, ax
+    loop .next
+    ret
+.settings db 3Ah, 0F8h, 3Dh, 1, 3Eh, 1
+
+record_sixteen:
+    call buffer
+    call microphone
+    call interrupts
+    mov bl, 45h
+    mov cx, 22049
+    call dma5
+    mov al, 42h
+    call dsp
+    mov al, 22050 >> 8
+    call dsp
+    mov al, 22050 & 255
+    call dsp
+    mov al, 0B8h
+    call .once
+.wait:
+    hlt
+    cmp word [count], 1
+    jb .wait
+    mov bx, 1
+    mov si, 2
+    mov cx, 22049
+    call waves_heard
+    mov bl, 49h
+    mov cx, 22049
+    call dma5
+    mov al, 41h
+    call dsp
+    mov al, 22050 >> 8
+    call dsp
+    mov al, 22050 & 255
+    call dsp
+    mov al, 0B0h
+    call .once
+.play:
+    hlt
+    cmp word [count], 2
+    jb .play
+    jmp report
+.once:                                  ; signed samples, one side
+    call dsp
+    mov al, 10h
+    call dsp
+    mov al, 22049 & 255
+    call dsp
+    mov al, 22049 >> 8
+    jmp dsp
+
+dma5:                                   ; bl = mode, cx = words at es:0, minus 1
+    mov al, 5
+    out 0D4h, al
+    out 0D8h, al
+    mov al, bl
+    out 0D6h, al
+    mov ax, es
+    shr ax, 12
+    out 8Bh, al
+    and al, 1
+    shl al, 7
+    mov ah, al
+    mov al, 0
+    out 0C4h, al
+    mov al, ah
+    out 0C4h, al
+    mov ax, cx
+    out 0C6h, al
+    mov al, ah
+    out 0C6h, al
+    mov al, 1
+    out 0D4h, al
+    ret
 
 sixteen:
     call buffer
@@ -297,27 +485,9 @@ sixteen:
     pop cx
     loop .part
     call interrupts
-    mov al, 5                           ; DMA 5: from memory, again and again
-    out 0D4h, al
-    out 0D8h, al
-    mov al, 59h
-    out 0D6h, al
-    mov ax, es
-    shr ax, 12
-    out 8Bh, al
-    and al, 1
-    shl al, 7
-    mov ah, al
-    mov al, 0
-    out 0C4h, al
-    mov al, ah
-    out 0C4h, al
-    mov ax, 7999
-    out 0C6h, al
-    mov al, ah
-    out 0C6h, al
-    mov al, 1
-    out 0D4h, al
+    mov bl, 59h                         ; from memory, again and again
+    mov cx, 7999
+    call dma5
     mov al, 41h
     call dsp
     mov al, 44100 >> 8
@@ -414,14 +584,13 @@ CARD  equ 0E100h
     int 1Ah
 %endmacro
 
-ac97:
-    sub al, 5
-    mov [slow], al
+ac97_open:                              ; finds the card and switches it on
     mov ax, 0B103h                      ; PCI BIOS: a card of this kind -> bx
     mov ecx, 040100h
     xor si, si
     int 1Ah
     jnc .found
+    pop ax
     jmp finish
 .found:
     config 10h, CODEC
@@ -452,6 +621,74 @@ ac97:
     codec 02h, 0
     codec 18h, 0808h
     codec 2Ah, 1
+    mov dx, CARD + 0Bh                  ; input and output forget what an earlier program has left there
+    call .stop
+    mov dx, CARD + 1Bh
+.stop:
+    mov al, 0
+    out dx, al
+    mov al, 2
+    out dx, al
+    ret
+
+record_ac97:                            ; 32 buffers with 500 samples for each side at es:0, their description at es:FA00
+    call ac97_open
+    codec 2Ch, 16000
+    codec 32h, 16000
+    codec 1Ah, 0                        ; from the microphone
+    codec 1Ch, 0                        ; not silent, and not louder
+    call buffer
+    xor eax, eax
+    mov ax, es
+    shl eax, 4
+    push eax
+    mov di, 0FA00h
+    mov cx, 32
+.list:
+    mov [es:di], eax
+    mov dword [es:di + 4], 1000
+    add eax, 2000
+    add di, 8
+    loop .list
+    pop eax
+    add eax, 0FA00h
+    mov bx, CARD                        ; first the input, and then the output
+.next:
+    mov dx, bx
+    out dx, eax
+    mov dx, bx
+    add dx, 5
+    push ax
+    mov al, 31
+    out dx, al
+    mov dx, bx
+    add dx, 0Bh
+    mov al, 1
+    out dx, al
+    mov dx, bx
+    add dx, 6
+.wait:
+    hlt
+    in al, dx
+    test al, 1
+    jz .wait
+    call print_byte                     ; 07: stopped, at the last buffer, which is over
+    pop ax
+    add bx, 10h
+    cmp bx, CARD + 20h
+    jb .next
+    mov bx, 1
+    mov si, 4
+    mov cx, 15999
+    call waves_heard
+    mov cx, 2
+    call wait_ticks
+    jmp finish
+
+ac97:
+    sub al, 5
+    mov [slow], al
+    call ac97_open
     mov ax, 44100
     mov bx, 100
     cmp byte [slow], 0
@@ -614,6 +851,7 @@ fifty dw 50
 hundred dw 100
 loud dw 20000
 count dw 0
+blocks dw 1
 reason db 0
 n dw 0
 value dw 0

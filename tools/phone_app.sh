@@ -98,17 +98,30 @@ if MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -e nasm -f bin -o /dev/stdout "$(w
     python tools/make_test_media.py $out $out/sound.com && "$adb" push $out/test-floppy.img $files/check/sound.img > /dev/null
     sound=$(test_ medium --es drive floppy --es file $files/check/sound.img); test_ set --es image test-b --es name floppy --es value $sound > /dev/null
     sh "logcat -c"; boot test-b 4
-    gaps() { test_ status | sed 's/.*sound_gaps.*:\([0-9]*\).*/\1/'; }
+    gaps() { test_ status | sed 's/.*sound_gaps[^:]*:\([0-9]*\).*/\1/'; }
+    # How many waves of the microphone's tone a recording of a second has. Nobody listens to the room: the app makes the tone itself
+    heard() { line cls; line "a:sound $1"; wait_for 10 done || bad "recording $1"; test_ text | sed -n "s/.*$2\([0-9A-F][0-9A-F]\) \([0-9A-F][0-9A-F]\) 0. 0. done.*/\1\2/p" | head -1; }
+    near() { local n=$((16#${1:-0})); [ $n -ge $(($2 - 4)) ] && [ $n -le $(($2 + 4)) ] && ok "$3" || bad "$3: $n waves instead of $2"; }
     for n in "1 the speaker" "2 the FM synthesizer" "3 8-bit sound" "4 16-bit sound in stereo" "5 sound without DMA"; do
         line cls; before=$(gaps); line "a:sound ${n%% *}"; wait_for 10 done || bad "sound: ${n#* }"
         check "$(($(gaps) - before))" 0 "sound without a gap: ${n#* }"
     done
+    card="22 00 C0 "
+    check "$(heard b "$card")" 0000 "recording without a microphone is silent"
+    test_ microphone --ei hertz 700 > /dev/null
+    near "$(heard b "$card")" 700 "recording 16-bit sound"
+    near "$(heard c "$card")" 693 "recording 8-bit sound"
+    near "$(heard d "$card")" 690 "recording without DMA"
+    test_ microphone --ez on false > /dev/null; check "$(heard b "$card")" 0000 "silent again after switching it off"
     back; test_ set --es image test-b --es name sound --es value ac97 > /dev/null; boot test-b 4   # the card for Windows 2000
     for n in "6 AC'97, 44100 Hz in stereo" "7 AC'97, 8000 Hz, and recording"; do
         line cls; before=$(gaps); line "a:sound ${n%% *}"; wait_for 10 done || bad "sound: ${n#* }"
         check "$(($(gaps) - before))" 0 "sound without a gap: ${n#* }"
     done
-    sh "logcat -d -s emu386" | grep -q "sound: AAUDIO_OK" && ok "the phone plays it" || bad "the phone does not play it"
+    test_ microphone --ei hertz 700 > /dev/null; line cls; line "a:sound a"; wait_for 10 done || bad "recording with AC'97"
+    near "$(test_ text | sed -n 's/.*83 84 07 07 \([0-9A-F][0-9A-F]\) \([0-9A-F][0-9A-F]\) done.*/\1\2/p' | head -1)" 700 "recording with AC'97"
+    sh "logcat -d -s emu386" | grep -q "speaker: AAUDIO_OK" && ok "the phone plays it" || bad "the phone does not play it"
+    sh "logcat -d -s emu386" | grep -q "microphone:" && bad "the phone's microphone was opened" || ok "the phone's own microphone stayed closed"
     sleep 5; check "$(sh dumpsys media.audio_flinger | tr -d '\r' | grep -c " yes  *$(sh pidof $app)/")" 0 "no sound output is open while it is silent"
     back; sh "rm -f $files/media/$sound $files/media/$sound.changes"
 else echo "skip  sound: nasm not found in WSL"; fi

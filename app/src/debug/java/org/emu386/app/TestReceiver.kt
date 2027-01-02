@@ -51,6 +51,7 @@ class TestReceiver : BroadcastReceiver() {
             "point" -> { if (!Native.pointerReady()) return "no pointer"; Native.point(i.getIntExtra("x", 0), i.getIntExtra("y", 0), i.getIntExtra("wheel", 0), i.getIntExtra("buttons", 0)) }
             "fingers" -> fingers(context, i)
             "power" -> Native.powerButton()
+            "microphone" -> { Native.microphoneTone(i.getIntExtra("hertz", 700)); Native.microphone(i.getBooleanExtra("on", true)) }  // always a tone: no test hears the room
             "text" -> return Native.screenText() ?: "(graphics)"
             "running" -> return Session.running ?: "nothing"
             "status" -> return Native.status() ?: "(not running)"

@@ -1,5 +1,5 @@
 // Creative Sound Blaster 16 (DSP 4.05, mixer CT1745) at 220h, interrupt 5, DMA 1 and 5, with FM synthesizer OPL3 at 388h
-// and MIDI port at 330h. Nothing is connected to the MIDI port and the inputs, so recording gives silence.
+// and MIDI port at 330h. It can record from the microphone; nothing is connected to the MIDI port and the other inputs.
 #pragma once
 #include <deque>
 #include <vector>
@@ -71,7 +71,7 @@ private:
     int line_ = 5;
 
     uint8_t mixer_index_ = 0, mixer_[256] = {};
-    int32_t voice_gain_[2] = {}, fm_gain_[2] = {};  // 65536 = 1
+    int32_t voice_gain_[2] = {}, fm_gain_[2] = {}, input_gain_[2] = {};  // 65536 = 1
 
     Opl3 fm_;
     uint16_t fm_index_ = 0;

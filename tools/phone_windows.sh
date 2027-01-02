@@ -20,7 +20,7 @@ for ((n = 1; n <= ${2:-10}; n++)); do
     open_ "--ez fresh true"
     desktop $patience start-$n || { bad "start $n"; break; }
     started=$time
-    gaps=$(test_ status | sed 's/.*sound_gaps.*:\([0-9]*\).*/\1/')   # Windows plays its start sound while it still loads the desktop
+    gaps=$(test_ status | sed 's/.*sound_gaps[^:]*:\([0-9]*\).*/\1/')   # Windows plays its start sound while it still loads the desktop
     [ "$gaps" = 0 ] || bad "start $n: the sound had $gaps gaps"
     shut_down && ok "start $n: desktop after $started s, off after $time s" && starts+=($started) && ends+=($time) || { bad "shutdown $n"; break; }
 done

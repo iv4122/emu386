@@ -41,6 +41,10 @@ class PcImage(val folder: File) {
     var usb by text("usb", "none")
     /** "direct": the pointer goes to the finger, if the PC can do that. "touchpad": always like the touchpad of a laptop. */
     var touch by text("touch", "direct")
+    /** Whether the PC hears this phone's microphone. */
+    var microphone: Boolean
+        get() = json.optBoolean("microphone", false)
+        set(v) { json.put("microphone", v) }
     var ramMb: Int
         get() = json.optInt("ram_mb", 64)
         set(v) { json.put("ram_mb", v) }
@@ -190,6 +194,7 @@ class Library(context: Context) {
         image.cd = ""
         image.floppy = ""
         image.stick = ""
+        image.microphone = false
         image.save()
         return publish(i.folder, image.name)
     }

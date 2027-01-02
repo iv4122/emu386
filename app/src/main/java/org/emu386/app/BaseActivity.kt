@@ -1,10 +1,13 @@
 package org.emu386.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import org.emu386.app.Ui.choose
+import org.emu386.app.Ui.dialog
 import org.emu386.app.Ui.longWork
 import org.emu386.app.Ui.onBack
 import org.emu386.app.Ui.pickedFile
@@ -15,6 +18,7 @@ import java.io.IOException
 abstract class BaseActivity : Activity() {
     val library by lazy { Library(applicationContext) }
     private var picked: ((Uri) -> Unit)? = null
+    private var answered: ((Boolean) -> Unit)? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -38,6 +42,20 @@ abstract class BaseActivity : Activity() {
         picked = null
         val uri = data?.data
         if (result == RESULT_OK && uri != null) then?.invoke(uri)
+    }
+
+    /** Asks the user for the microphone, if Android does not allow it yet. */
+    fun askForMicrophone(then: (Boolean) -> Unit) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return then(true)
+        answered = then
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+    }
+    override fun onRequestPermissionsResult(request: Int, permissions: Array<String>, results: IntArray) {
+        val then = answered ?: return
+        answered = null
+        val allowed = results.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        then(allowed)
+        if (!allowed) dialog("The microphone stays off", "Android does not let this app use the microphone. If you change your mind: Android's settings, Apps, Emu386, Permissions.").setPositiveButton("OK", null).show()
     }
 
     fun open(uri: Uri) = contentResolver.openInputStream(uri) ?: throw IOException("The file can't be opened.")

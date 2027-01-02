@@ -1,5 +1,6 @@
 // Sound of the Intel 82801AA chipset: an AC'97 controller, and a codec with one stereo output. Windows 2000 and XP have drivers for it.
-// Nothing is connected to the inputs, so recording gives silence.
+// It can record: the phone's microphone is connected to the microphone input and to the line input, where Windows 2000 listens if
+// nobody tells it otherwise. Nothing is connected to the other inputs.
 #pragma once
 #include "../machine/clock.h"
 #include "audio.h"
@@ -55,7 +56,7 @@ private:
     bool busy_ = false, failed_ = false;               // somebody uses the codec. A codec without a link did not answer
     uint16_t codec_[64] = {};
     Piece piece_;
-    int32_t gain_[2] = {};       // 65536 = 1
+    int32_t gain_[2] = {}, input_gain_[2] = {};  // 65536 = 1
 };
 
 }  // namespace emu

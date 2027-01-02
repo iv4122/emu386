@@ -116,7 +116,7 @@ void Sb16::execute() {
             if (command_ & 1) { want_reference_ = true; step_ = 1; }
             start(t, (t.repeat ? block_ : word) + 1);
             break;
-        case 0x20: reply(0x80); break;
+        case 0x20: reply(uint8_t((m_.microphone.now(m_.clock.now(), input_gain_) >> 8) ^ 0x80)); break;
         case 0x38: break;  // MIDI
         case 0x40: rate_ = std::clamp(1000000u / (256u - parameters_[0]), 1000u, 48000u); break;
         case 0x41: case 0x42: rate_ = std::clamp(parameters_[0] * 256u + parameters_[1], 1000u, 48000u); break;
@@ -212,7 +212,15 @@ void Sb16::next() {
     if (now_.packed) units = std::max(units * now_.packed / 8, 1u);
     units = std::min(units, now_.left);
     uint8_t data[4 * 64] = {};
-    if (now_.input && !now_.is_signed && !now_.wide) std::fill(data, data + sizeof data, uint8_t(0x80));
+    if (now_.input) {
+        int16_t heard[2 * 64] = {};
+        m_.microphone.record(heard, (units + channels - 1) / channels, rate_, input_gain_);
+        for (uint32_t n = 0; n < units; n++) {
+            const int v = heard[2 * (n / channels) + n % channels] ^ (now_.is_signed ? 0 : 0x8000);
+            if (now_.wide) { data[2 * n] = uint8_t(v); data[2 * n + 1] = uint8_t(v >> 8); }
+            else data[n] = uint8_t(v >> 8);
+        }
+    }
     const uint32_t got = now_.silence ? units : uint32_t(fetch(data, units * size)) / size;
     now_.left -= got;
     if (now_.input || now_.silence) {
@@ -261,7 +269,12 @@ void Sb16::volumes() {
         const auto level = [](int v) { return v ? std::exp2((v - 31) / 3.01) : 0.0; };  // steps of 2 dB
         return int32_t(std::lround(level(mixer_[0x30 + side] >> 3) * level(mixer_[source + side] >> 3) * (1 << (mixer_[0x41 + side] >> 6)) * 65536));
     };
-    for (int side = 0; side < 2; side++) { voice_gain_[side] = gain(0x32, side); fm_gain_[side] = gain(0x34, side); }
+    for (int side = 0; side < 2; side++) {
+        voice_gain_[side] = gain(0x32, side);
+        fm_gain_[side] = gain(0x34, side);
+        const int volume = mixer_[0x3A] >> 3;  // of the microphone. It is 0 after a reset
+        input_gain_[side] = mixer_[0x3D + side] & 1 && volume ? int32_t(std::lround(std::exp2((volume - 31) / 3.01) * (1 << (mixer_[0x3F + side] >> 6)) * 65536)) : 0;
+    }
 }
 
 // Registers of the Sound Blaster Pro: both sides in one byte. They lead to the same volumes.

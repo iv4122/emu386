@@ -170,7 +170,13 @@ class MachineActivity : BaseActivity() {
         Session.start(this, library, image, resume) { error ->
             when {
                 isDestroyed -> {}
-                error == null -> { ready = mine; cover.visibility = View.GONE; if (!visible) Session.suspend(); screen.requestRender() }
+                error == null -> {
+                    ready = mine
+                    cover.visibility = View.GONE
+                    if (!visible) Session.suspend()
+                    else if (ready && image.microphone) askForMicrophone { allowed -> if (!allowed && mine) Session.microphone(false) }
+                    screen.requestRender()
+                }
                 resume -> dialog("The paused session can't be continued", "Reason: $error.\n\nYou can start the PC again. Its disk is as it was last written, like after a power cut.")
                     .setPositiveButton("Start again") { _, _ -> begin(false) }.setNegativeButton("Back") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
                 else -> dialog("${image.name} can't start", error).setPositiveButton("OK") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
@@ -256,6 +262,7 @@ class MachineActivity : BaseActivity() {
             item("Ctrl+Alt+Del") { Session.combination(PcKeyboard.CTRL, PcKeyboard.ALT, PcKeyboard.DELETE) }
             item("Special keys…") { choose("Special keys", SPECIAL.map { it.first }, -1) { Session.combination(*SPECIAL[it].second) } }
             if (image.usb != "none") item(if (image.touch == "direct") "Use the screen as a touchpad" else "Pointer goes to the finger") { switchTouch() }
+            if (image.sound != "none") item(if (image.microphone) "Microphone: switch off" else "Microphone: switch on") { switchMicrophone() }
             item("Pause and close") { goBack() }
             if (image.profile == "nt") item("Power button: shut down") { Native.powerButton() }
             item("Reset…") { confirm("Reset the PC?", "Like the reset button: unsaved work in the PC is lost.", "Reset") { Native.reset() } }
@@ -268,6 +275,15 @@ class MachineActivity : BaseActivity() {
         image.touch = if (image.touch == "direct") "touchpad" else "direct"
         image.save()
         if (image.touch == "direct" && !Native.pointerReady()) Toast.makeText(this, "This works as soon as the system in the PC uses the USB pointer", Toast.LENGTH_LONG).show()
+    }
+
+    private fun switchMicrophone() {
+        if (image.microphone) return Session.microphone(false)
+        askForMicrophone { allowed ->
+            if (!allowed || !ready || !mine) return@askForMicrophone
+            Session.microphone(true)
+            Toast.makeText(this, "The PC can record now. The microphone is only open while it does.", Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {

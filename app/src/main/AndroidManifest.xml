@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />  <!-- only used by a PC whose network card is switched on -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />  <!-- asked for when the microphone of a PC is switched on, and only used while that PC records -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <application
