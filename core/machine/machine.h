@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "../devices/ac97.h"
 #include "../devices/audio.h"
 #include "../devices/dma.h"
 #include "../devices/floppy.h"
@@ -29,7 +30,7 @@ namespace emu {
 // Win98: a PC from 1998 without ACPI, with a Pentium at 200 MHz. It never changes, because Windows 98 would look for new hardware.
 // Nt: for Windows 2000 and XP. ACPI, and a Pentium III at 500 MHz.
 enum class Profile : uint8_t { Win98, Nt };
-enum class SoundCard : uint8_t { None, Sb16 };
+enum class SoundCard : uint8_t { None, Sb16, Ac97 };
 enum class NetworkCard : uint8_t { None, Rtl8029 };
 enum class UsbController : uint8_t { None, Uhci };
 
@@ -136,6 +137,7 @@ public:
     Misc misc;
     std::unique_ptr<PowerManagement> power;  // null: none
     std::unique_ptr<Sb16> sb16;
+    std::unique_ptr<Ac97> ac97;
     std::unique_ptr<Rtl8029> network;
     std::unique_ptr<Uhci> usb;
 };

@@ -55,6 +55,9 @@ private:
         Drive& selected() { return drive[control_select]; }
         uint8_t control_select = 0;
     };
+    // Commands for a drive that isn't there. Nobody answers them, and Windows 2000 then waits 3 seconds at every start, for each of the
+    // two cables. In the newer PC they are refused at once. The older one stays as it was.
+    bool refuses() const;
     void command(int n, uint8_t v);
     void event(int n);                            // the delay of the current phase is over
     void signature(Drive& d);

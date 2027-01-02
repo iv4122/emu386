@@ -53,8 +53,8 @@ void Sb16::reset_dsp() {
     m_.clock.cancel(timer_);
     now_ = Transfer{};
     end_repeat_ = false;
-    piece_.clear();
-    before_[0] = before_[1] = 0;
+    piece_.samples.clear();
+    piece_.before[0] = piece_.before[1] = 0;
     needed_ = have_ = 0;
     replies_.clear();
     interrupt(IRQ8 | IRQ16, false);
@@ -86,9 +86,9 @@ void Sb16::dsp_write(uint8_t v) {
 void Sb16::direct(int16_t v) {
     now_ = Transfer{};
     m_.clock.cancel(timer_);
-    piece_.assign(2, v);
-    before_[0] = before_[1] = v;
-    piece_start_ = piece_end_ = m_.clock.now_ps();
+    piece_.samples.assign(2, v);
+    piece_.before[0] = piece_.before[1] = v;
+    piece_.start = piece_.end = m_.clock.now_ps();
 }
 
 void Sb16::execute() {
@@ -156,8 +156,8 @@ void Sb16::start(const Transfer& t, uint32_t units) {
     now_.length = now_.left = units;
     end_repeat_ = false;
     if (going) return;  // a program may start the next block a little before the end of this piece
-    piece_.clear();
-    piece_end_ = m_.clock.now_ps();
+    piece_.samples.clear();
+    piece_.end = m_.clock.now_ps();
     next();
 }
 
@@ -192,21 +192,20 @@ void Sb16::unpack(uint8_t v) {
         if (size >= (bits == 4 ? 5 : bits == 3 ? 3 : 1)) step_ = uint8_t(std::min(step_ * 2, largest));
         else if (size == 0) step_ = uint8_t(std::max(step_ / 2, 1));
         const int16_t s = int16_t((reference_ - 128) << 8);
-        piece_.insert(piece_.end(), 2, s);
+        piece_.samples.insert(piece_.samples.end(), 2, s);
     }
 }
 
 void Sb16::next() {
     m_.audio.update();
     if (!now_.running) return;
-    if (!piece_.empty()) { before_[0] = piece_[piece_.size() - 2]; before_[1] = piece_.back(); }
+    piece_.over();
     if (!now_.left) {
         if (!now_.repeat || end_repeat_) now_.running = false;
         now_.left = now_.length;
         end_repeat_ = false;
         interrupt(now_.wide ? IRQ16 : IRQ8, true);
     }
-    piece_.clear();
     if (!now_.running || now_.paused) return;  // the last level stays
     const uint32_t channels = now_.stereo ? 2 : 1, size = now_.wide ? 2 : 1;
     uint32_t units = std::max(rate_ / 1000, 1u) * channels;
@@ -217,7 +216,7 @@ void Sb16::next() {
     const uint32_t got = now_.silence ? units : uint32_t(fetch(data, units * size)) / size;
     now_.left -= got;
     if (now_.input || now_.silence) {
-        piece_.assign(std::max(got / channels, 1u) * 2, 0);
+        piece_.samples.assign(std::max(got / channels, 1u) * 2, 0);
     } else if (now_.packed) {
         for (uint32_t n = 0; n < got; n++) unpack(data[n]);
     } else {
@@ -225,19 +224,19 @@ void Sb16::next() {
             if (now_.wide) return int16_t((data[2 * n] | data[2 * n + 1] << 8) ^ (now_.is_signed ? 0 : 0x8000));
             return int16_t((data[n] ^ (now_.is_signed ? 0 : 0x80)) << 8);
         };
-        for (uint32_t n = 0; n + channels <= got; n += channels) { piece_.push_back(at(n)); piece_.push_back(at(n + channels - 1)); }
+        for (uint32_t n = 0; n + channels <= got; n += channels) { piece_.samples.push_back(at(n)); piece_.samples.push_back(at(n + channels - 1)); }
     }
     if (!got) {  // the DMA controller is not ready: silence, and try again
-        piece_start_ = m_.clock.now_ps();
-        piece_end_ = piece_start_ + kPicoseconds / 2000;
-        piece_.clear();
+        piece_.start = m_.clock.now_ps();
+        piece_.end = piece_.start + kPicoseconds / 2000;
+        piece_.samples.clear();
     } else {
         // Right after the piece before, without rounding errors that add up. Or now, if there was a pause
-        if (piece_end_ + kPicoseconds / 10000 < m_.clock.now_ps()) piece_end_ = m_.clock.now_ps();
-        piece_start_ = piece_end_;
-        piece_end_ = piece_start_ + std::max<uint64_t>(piece_.size() / 2, 1) * kPicoseconds / rate_;
+        if (piece_.end + kPicoseconds / 10000 < m_.clock.now_ps()) piece_.end = m_.clock.now_ps();
+        piece_.start = piece_.end;
+        piece_.end = piece_.start + std::max<uint64_t>(piece_.samples.size() / 2, 1) * kPicoseconds / rate_;
     }
-    m_.clock.at(timer_, piece_end_ / 1000 + 1);
+    m_.clock.at(timer_, piece_.end / 1000 + 1);
 }
 
 // --- mixer
@@ -334,22 +333,7 @@ uint8_t Sb16::fm_status() {
 // --- sound
 
 void Sb16::mix(uint64_t first, int count, int32_t* to) {
-    if (!piece_.empty() || before_[0] || before_[1]) {
-        const size_t frames = piece_.size() / 2;
-        for (int n = 0; n < count; n++) {
-            const uint64_t at = (first + uint64_t(n)) * 62500000 / 3;  // in ps
-            // Straight lines between the samples. The output is one sample late, so that the next one is always known
-            const uint64_t since = at > piece_start_ ? at - piece_start_ : 0;
-            const uint64_t place = frames ? std::min<uint64_t>(since / 1000 * rate_ / 15259, uint64_t(frames) << 16) : 0;  // in 1/65536 samples
-            const size_t k = size_t(place >> 16);
-            const int32_t part = int32_t(place & 0xFFFF);
-            for (size_t side = 0; side < 2; side++) {
-                const int32_t a = k ? piece_[2 * (k - 1) + side] : before_[side], b = k < frames ? piece_[2 * k + side] : a;
-                const int32_t v = a + int32_t((int64_t(b - a) * part) >> 16);
-                to[2 * size_t(n) + side] += int32_t((int64_t(v) * voice_gain_[side]) >> 16);
-            }
-        }
-    }
+    piece_.mix(first, count, to, rate_, voice_gain_, 16);
     for (int n = 0; n < count; n++) {
         const uint64_t place = (first + uint64_t(n)) * (Opl3::kRate / 12), whole = place / (Audio::kRate / 12);
         const int32_t part = int32_t(place % (Audio::kRate / 12));
@@ -426,11 +410,11 @@ void Sb16::state(StateIo& s) {
     for (Transfer* t : {&now_}) s(t->running, t->paused, t->repeat, t->input, t->silence, t->wide, t->stereo, t->is_signed, t->packed, t->length, t->left);
     s(timer_.when, command_, needed_, have_, parameters_, resetting_, speaker_, last_reply_, test_, rate_, block_, end_repeat_);
     s.list(replies_, 64);
-    s.list(piece_, 4096);
-    s(piece_start_, piece_end_, before_, reference_, step_, want_reference_, pending_, line_, mixer_index_, mixer_);
+    piece_.state(s);
+    s(reference_, step_, want_reference_, pending_, line_, mixer_index_, mixer_);
     fm_.state(s);
     s(fm_index_, fm_made_, fm_last_, fm_timer_, fm_control_, fm_flags_, fm_due_, midi_reply_, midi_waiting_, midi_uart_);
-    s.check(rate_ >= 1000 && rate_ <= 48000 && needed_ + have_ <= 3 && fm_index_ < 512 && piece_.size() % 2 == 0 && line_ >= 0 && line_ < 16 && step_ >= 1 &&
+    s.check(rate_ >= 1000 && rate_ <= 48000 && needed_ + have_ <= 3 && fm_index_ < 512 && line_ >= 0 && line_ < 16 && step_ >= 1 &&
             (now_.packed == 0 || (now_.packed >= 2 && now_.packed <= 4)));
     if (s.loading) volumes();
 }

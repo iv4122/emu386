@@ -1,5 +1,6 @@
 // Draws random rectangles with the blitter of the Cirrus card, and compares the memory with a slow and simple version of the same,
 // written pixel by pixel from the manual (CL-GD5446 Technical Reference Manual, chapters 5 and 9.4).
+// Before that, it looks for the registers of the blitter in all places where a driver may use them.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "devices/blitter.h"
+#include "machine/machine.h"
 
 using namespace emu;
 
@@ -195,11 +197,46 @@ bool one(int number, std::vector<uint8_t>& memory, Counter& count) {
 
 }  // namespace
 
+// The registers of the blitter are at the ports, at B800:0 (the driver of Windows 2000), at the end of the memory (the one of
+// Windows 98), and in an area of their own. All of them must show the same.
+int registers() {
+    MachineConfig c;
+    c.ram_mb = 4;
+    c.video = VideoCard::Cirrus;
+    c.bios.assign(0x10000, 0xF4);
+    c.vga_bios.assign(0x8000, 0);
+    Machine m(std::move(c));
+    auto pci = [&](uint32_t slot, uint32_t at) { m.io_write(0xCF8, 0x80000000u | slot << 11 | at, 4); };
+    uint32_t slot = 0;
+    for (; slot < 32; slot++) if (pci(slot, 0); (m.io_read(0xCFC, 4) & 0xFFFF) == 0x1013) break;
+    pci(slot, 0x10); m.io_write(0xCFC, 0xE0000000, 4);
+    pci(slot, 0x14); m.io_write(0xCFC, 0xE8000000, 4);
+    pci(slot, 0x04); m.io_write(0xCFC, 3, 2);
+    auto set = [&](uint16_t port, int index, int value) { m.io_write(port, uint32_t(index | value << 8), 2); };
+    auto gc = [&](int index) { m.io_write(0x3CE, uint32_t(index), 1); return m.io_read(0x3CF, 1) & 0xFF; };
+    set(0x3C4, 0x06, 0x12);
+    struct Place { const char* name; uint32_t at; int sr17; };
+    int bad = 0;
+    for (const Place& p : {Place{"B800:0", 0xB8000, 0x24}, Place{"at the end of the memory", 0xE03FFF00, 0x64}, Place{"in their own area", 0xE8000100, 0x20}}) {
+        set(0x3C4, 0x17, p.sr17);
+        const uint32_t width = 0x0123 + uint32_t(p.sr17), source = 0x2A5A5A & ~uint32_t(p.sr17);
+        m.vga.memory_write(p.at + 0x08, width, 2);
+        m.vga.memory_write(p.at + 0x14, source, 4);
+        bool ok = m.vga.memory_read(p.at + 0x08, 2) == width && (m.vga.memory_read(p.at + 0x14, 4) & 0xFFFFFF) == source;
+        ok &= (gc(0x20) | gc(0x21) << 8) == width && (gc(0x2C) | gc(0x2D) << 8 | gc(0x2E) << 16) == source;
+        ok &= !(m.vga.memory_read(p.at + 0x40, 1) & 1) && !(gc(0x31) & 1);  // drivers wait for this
+        std::printf("%s registers %s\n", ok ? "ok   " : "FAIL ", p.name);
+        bad += !ok;
+    }
+    return bad;
+}
+
 int main(int argc, char** argv) {
     const int blits = argc > 1 ? std::atoi(argv[1]) : 20000;
     std::vector<uint8_t> memory(kAll);
     for (uint8_t& b : memory) b = uint8_t(chance(50) ? random_below(3) : rng());
     Counter c;
+    const int lost = registers();
     int bad = 0;
     for (int n = 0; n < blits && bad < 5; n++) {
         if (n % 64 == 0) for (uint8_t& b : memory) b = uint8_t(chance(50) ? random_below(3) : rng());
@@ -207,5 +244,5 @@ int main(int argc, char** argv) {
     }
     std::printf("%d blits: %d plain, %d backward, %d overlapping, %d with colors for bits, %d patterns, %d from the processor (%d saved halfway), %d transparent, %d clipped: %s\n", blits,
                 c.plain, c.backward, c.overlapping, c.expand, c.pattern, c.system, c.saved, c.transparent, c.clipped, bad ? "FAILED" : "all equal");
-    return bad != 0;
+    return bad || lost;
 }

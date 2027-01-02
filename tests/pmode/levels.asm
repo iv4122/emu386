@@ -831,6 +831,27 @@ CASE "V86: segments, stack, flags"
     int 2Eh
 bits 32
 ENDCASE
+CASE "V86: IRETD with something in the upper half of EIP"  ; Windows 2000 does that
+    movzx eax, word [real_cs]
+    push dword 0
+    push dword 0
+    push eax
+    push dword 0
+    push eax
+    push dword STACK_V86
+    push dword 23202h
+    push eax
+    mov ebx, .on
+    or ebx, 0C0000000h
+    push ebx
+    iretd
+bits 16
+.on:
+    mov eax, 600Dh
+    xor ebx, ebx
+    int 2Eh
+bits 32
+ENDCASE
 CASE "V86: PUSHF, POPF, CLI, IRET with IOPL 3"
     V86 3200h
     pushfd

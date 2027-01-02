@@ -6,8 +6,7 @@ See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHON
 **Now:** an Android app with a list of PCs. It runs FreeDOS with touch keyboard and mouse, and continues where you left off.
 The processor is a complete Pentium with coprocessor. **Windows 98 installs from its CD and runs on the phone**, about 6 seconds from the
 start to the desktop: a compiler turns the PC's code into ARM64 code. It runs in 800x600 with 16-bit color, with sound, network and
-a USB pointer: you touch what is on its screen. There is also a second, newer kind of PC with a Pentium III and ACPI, for Windows 2000 and XP.
-So far Linux runs on it. Windows 2000 is next (M12).
+a USB pointer: you touch what is on its screen. **Windows 2000 runs too**, on a second, newer kind of PC with a Pentium III and ACPI. Windows XP is next (M13).
 
 | | | | |
 |---|---|---|---|
@@ -37,9 +36,23 @@ move two fingers up or down to scroll. Until Windows has started, and in DOS, th
 tap and move drags. If you prefer the touchpad in Windows too, choose it in the menu.
 For the Start menu use Ctrl+Esc or the Win key of the keyboard in the app. Going back pauses the PC; shut Windows down before you export it.
 
+## Windows 2000 in the app
+
+The same two ways, with your own CD and product key. Tried with Windows 2000 Advanced Server SP4, in English.
+
+- **Install on the phone:** tap **+**, then **New empty disk**, choose the system *Windows 2000* (this gives the newer PC, with 512 MB of memory and
+  a disk of 10 GB) and your ISO file, and start it. The setup asks everything itself. Press F8 for the licence, and accept its suggestions for
+  partition and file system. Later it asks for your name, the product key and a name for the computer. On the page with the clock, take away the tick at
+  *daylight saving changes*: the clock of the phone already includes them.
+- **Bring an image from the PC:** as with Windows 98, from `images/win2000-ready`.
+
+Windows 2000 finds the drivers for all cards on its CD. To switch the PC off, shut Windows down, or use *Power button: shut down* in the menu of the app.
+Its login window asks for Ctrl+Alt+Del, which is in the menu too.
+
 ## Cards: graphics, sound, network, USB
 
-Each PC has its own cards, in its *Settings*. New PCs get a Cirrus Logic GD5446 (up to 1024x768 in color), a Sound Blaster 16 and USB.
+Each PC has its own cards, in its *Settings*. New PCs get a Cirrus Logic GD5446 (up to 1024x768 in color), sound and USB. The sound card is a
+Sound Blaster 16, in a PC for Windows 2000 or XP it is an Intel AC'97.
 
 - **Network** is off until you switch it on, because these old systems get no security updates. It uses the phone's connection. Windows finds the
   card at the next start, and may ask for its CD once. Nothing from outside can connect to the PC.
@@ -95,8 +108,18 @@ The images contain your product key. Keep them to yourself. The same on the phon
 ```
 wsl -d Ubuntu-24.04 -- bash /mnt/c/work/_386emu/tools/make_windows98_image.sh --phone images/phone   # installs it with the command-line program
 python tests/win98/install_in_app.py PICTURES CPUZ.iso SETTINGS.iso   # installs it in the app. The script says where the three come from
-tools/phone_windows98.sh windows-98-se                   # the app: 10 starts, app killed, power cut, CPU-Z. About 5 minutes
+tools/phone_windows.sh windows-98-se                   # the app: 10 starts, app killed, power cut, CPU-Z. About 5 minutes
 ```
+
+**Windows 2000** (needs `files/Windows 2000 Advanced Server SP4.iso` and `files/win2000.txt` with the key in a line that begins with "Advanced Server",
+and the package ntfs-3g):
+```
+wsl -d Ubuntu-24.04 -u root -- bash /mnt/c/work/_386emu/tools/make_windows2000_image.sh   # images/win2000-clean and win2000-ready, 20 minutes. --phone as above
+wsl -d Ubuntu-24.04 -u root -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win98/boots.sh ~/build/emu386/x64/emu386 images/win2000-ready'   # 10 starts
+wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win2000/programs.sh ~/build/emu386/x64/emu386 images/win2000-ready build/win2000'  # CPU-Z, devices, CHKDSK
+tools/phone_windows.sh windows-2000                    # the app, as with Windows 98
+```
+In *ready*, Windows starts right to the desktop, as Administrator with the password `emu386`. In *clean* the password is empty.
 
 **Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `test` (compiler against interpreter), `push`, `run`,
 `sound` (starts an image in real time and counts gaps in the sound), `speed` (Linux works for 10 minutes), `clean`.

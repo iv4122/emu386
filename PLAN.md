@@ -11,7 +11,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) and M11 (Pentium III, ACPI, faster JIT) too. M10 (real USB devices) is optional and waits. Next is M12 (Windows 2000). Version 16, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) and M11 (Pentium III, ACPI, faster JIT) too. M12 (Windows 2000) as well. M10 (real USB devices) is optional and waits. Next is M13 (Windows XP). Version 17, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -103,7 +103,7 @@ CheckIt by TouchStone was sold commercially, and I found no sign that it became 
 | Images | CPU-Z version |
 |---|---|
 | All Windows 98 images | Vintage Edition 1.04, made for Windows 95/98 (installed in M5, works). `tools/get_cpuz.sh` downloads it and makes the CD |
-| Windows 2000 | The newest version that runs there. Support is not confirmed anywhere, so several versions are tried in M12 |
+| Windows 2000 | 2.15 (March 2025), the newest one that finds all its functions there. Found by comparing what each version needs with what the Windows CD has (M12). Its search for updates is off |
 | Windows XP | The newest 2.x, 32-bit. Versions 3.x need Windows 7 |
 | Windows XP x64 | The newest 2.x that runs there, 64-bit if possible |
 
@@ -131,7 +131,7 @@ Not in scope: Windows Vista and later, other 64-bit systems, several guest CPUs,
 | BIOS | SeaBIOS, unmodified, and SeaVGABIOS with small fixes in `firmware/vgabios.patch` and `firmware/vgabios-cirrus.patch` (LGPL) | ACPI tables are ours, passed in through its table loader |
 | Disk image | Raw `.img` plus a small `machine.json` (system, profile, RAM, cards). Packed as one `.zip` for copying | Raw works with other tools. Zip shrinks the empty space, so a 4-10 GB disk copies as its real contents |
 | 2D video | Standard VGA, or Cirrus GD5446 (M8) | Drivers ship with Windows |
-| Sound | Sound Blaster 16 with OPL3 (M8), AC'97 in M12 | Windows 98 and DOS games know it without extra drivers |
+| Sound | Sound Blaster 16 with OPL3 (M8) for DOS and Windows 98, Intel AC'97 (M12) for Windows 2000 and XP | Each system brings the driver for its card |
 | Cards | Chosen for each image in `machine.json` and in the settings. Images from before M8 keep the old ones | Windows only has to find new hardware when you want it to |
 | Network | NE2000-compatible PCI (RTL8029), through NAT, off by default | These Windows versions get no security updates |
 | USB | UHCI first. EHCI (USB 2.0) only if M10 shows it is needed | UHCI works in all three |
@@ -434,6 +434,21 @@ Passed on 2027-01-01. There is a second kind of PC with a Pentium III and ACPI, 
   only a few times: 284 when Linux starts, 179 when Windows 98 starts. So Windows 2000 and XP will start slowly, and run well after that.
 - **The go/no-go question** of section 7 is answered with yes for Windows 2000. For XP, the numbers of M12 will say more.
 
+### M12 results
+Passed on 2027-01-01. Windows 2000 Advanced Server SP4 installs from its CD on the PC and on the phone, and there are two images of it.
+
+| Check | Result |
+|---|---|
+| Installation | Complete without a hand on the keyboard, with the ACPI kernel. **9 minutes on the phone**. The disks from the PC and from the phone are the same to the last bit |
+| Cards | All found with drivers from the CD: graphics, AC'97 sound, network, USB. No unknown device |
+| Starts | 10 of 10 on the PC for both images, 10 of 10 in the app. Desktop after **21 to 23 s** on the phone |
+| Shutdown | Switches the PC off by itself, from the Start menu and with the new power button. CHKDSK finds no error |
+| CPU-Z | 2.15 runs: Pentium III, 500 MHz, steady |
+| Windows 98 PC | Unchanged: a complete installation gives the same disks as before |
+
+- **Speed for the decision about XP:** the installation runs at 357 million instructions/s on the phone (Windows 98: 141). A start with many new programs, each of them only for a moment,
+  reaches about 120. Windows 2000 is ready after 21 to 23 seconds; XP has more to load. So **XP is go**, with the warning of section 7: it will work, and it will start slowly.
+
 ## 7. Speed targets
 
 | Stage | Guest speed on the phone *(estimate)* | What to expect |
@@ -529,6 +544,14 @@ CPU-Z is free, and I download it from its maker, cpuid.com, in M5 (Windows 98), 
 | **Real USB:** the phone runs most sticks at USB 2.0 speed, which a USB 1.1 controller can't represent | M10 targets mice, gamepads and serial adapters. Sticks use the virtual one, or EHCI later |
 | **Real USB:** webcams and audio need isochronous transfers, unproven without root | Not promised in M10 |
 | **CPU-Z:** it loads its own driver, which reads processor registers, PCI cards and BIOS tables directly | Unknown processor registers give the normal processor error, not a stop of the emulator. The answers follow a real Pentium or Pentium III |
+| **All:** SeaBIOS can't measure an address range whose upper half never changes, and then finds no place for any card | All upper bits of the sound card's ports can be written (M12) |
+| **Windows 2000:** when a DOS program in it makes an error, its kernel puts a segment into the upper half of EIP and returns with IRET. The manuals promise a fault for that, but it relies on getting none | We ignore the upper half, as Bochs does (M12). Otherwise: blue screen 7F while it installs devices |
+| **Windows 2000:** its Cirrus driver uses the registers of the blitter at B800:0, and waits there for the card | They can now be read there too, not only written (M12). Otherwise: a white screen after the first restart |
+| **Windows 2000:** it asks each missing drive who it is, and waits 3 seconds for the answer | The `nt` PC refuses at once, which saves 6 seconds at every start (M12) |
+| **Windows 2000:** it takes a network where nothing arrives for a dead one, and Internet Explorer stays offline | The router of the `nt` PC sends a packet to everybody every 10 seconds (M12) |
+| **Windows 2000:** signing in by itself works only once if the password is empty | The `ready` image has a password, which Windows types itself (M12) |
+| **Windows 2000:** it changes its clock to daylight saving time, although the clock of the phone already includes that. Then it is an hour wrong at the next start. The setting in the registry that helps in Windows 98 does nothing here | The tick is taken away during setup (M12). The same for XP |
+| **Windows 2000:** it keeps the screen size for each monitor too, not only for the card | The settings are written to both places (M12) |
 | **2000/XP:** frequent address-space switches make the TLB expensive | Global pages stay cached across CR3 writes in the `nt` profile |
 | **XP:** activation reacts to hardware changes, and the servers are reported to be shut down (community sources, no official statement found) | Profiles are frozen before install. Snapshot after setup. Check your license type before M13 |
 | **XP x64:** needs 64-bit drivers for every device, and does not run 16-bit programs | Only devices with a built-in or available x64 driver. No Voodoo 2 there |

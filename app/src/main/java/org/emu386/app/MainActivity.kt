@@ -192,11 +192,11 @@ class MainActivity : BaseActivity() {
             background = surface(Ui.LINE, 10f)
             setPadding(dp(14), dp(14), dp(14), dp(14))
         }
-        fun picker(first: String, options: List<String>, start: Int, chosen: (Int) -> Unit) = button().apply {
-            var now = start
-            fun show() { this.text = "$first: ${options[now]}"; chosen(now) }
-            setOnClickListener { choose(first, options, now) { now = it; show() } }
-            show()
+        class Picker(private val first: String, private val options: List<String>, start: Int, private val chosen: (Int) -> Unit) {
+            private var now = start
+            val view = button().apply { setOnClickListener { choose(first, options, now, ::set) } }
+            init { set(start) }
+            fun set(n: Int) { now = n; view.text = "$first: ${options[n]}"; chosen(n) }
         }
         fun cdPicker() = button().apply {
             fun show() { this.text = "Install from CD: ${cd.ifEmpty { "none" }}" }
@@ -206,9 +206,13 @@ class MainActivity : BaseActivity() {
         val box = column {
             setPadding(dp(24), dp(8), dp(24), 0)
             addView(text)
-            addView(picker("System", systems.map { it.second }, systems.size - 1) { system = systems[it].first }, size(-1, -2).apply { topMargin = dp(12) })
+            val disk = Picker("Size", SIZES.map { sizeText(it.toLong() shl 20) }, SIZES.indexOf(megabytes)) { megabytes = SIZES[it] }
+            addView(Picker("System", systems.map { it.second }, systems.size - 1) {
+                system = systems[it].first
+                disk.set(SIZES.indexOf(if (system in Library.NEWER) 10240 else 4096))
+            }.view, size(-1, -2).apply { topMargin = dp(12) })
             if (new) {
-                addView(picker("Size", SIZES.map { sizeText(it.toLong() shl 20) }, SIZES.indexOf(megabytes)) { megabytes = SIZES[it] }, size(-1, -2).apply { topMargin = dp(8) })
+                addView(disk.view, size(-1, -2).apply { topMargin = dp(8) })
                 addView(cdPicker(), size(-1, -2).apply { topMargin = dp(8) })
             }
         }
@@ -216,5 +220,5 @@ class MainActivity : BaseActivity() {
             .setPositiveButton("Add") { _, _ -> then(text.text.toString().trim().ifEmpty { Library.SYSTEMS[system]!! }, system, megabytes, cd) }.show()
     }
 
-    private companion object { val SIZES = listOf(500, 1024, 2048, 4096, 8192, 16384, 32768) }
+    private companion object { val SIZES = listOf(500, 1024, 2048, 4096, 8192, 10240, 16384, 32768) }
 }

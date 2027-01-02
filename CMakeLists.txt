@@ -21,7 +21,7 @@ endif()
 add_library(emucore STATIC
   core/machine/machine.cpp core/machine/state.cpp core/machine/acpi.cpp core/machine/runner.cpp core/machine/sound_queue.cpp core/machine/library.cpp core/disk/disk.cpp core/util/json.cpp core/util/png.cpp
   core/devices/pic.cpp core/devices/pit.cpp core/devices/dma.cpp core/devices/rtc.cpp core/devices/keyboard.cpp core/devices/fwcfg.cpp core/devices/power.cpp
-  core/devices/pci.cpp core/devices/ide.cpp core/devices/floppy.cpp core/devices/vga.cpp core/devices/cirrus.cpp core/devices/blitter.cpp core/devices/audio.cpp core/devices/sb16.cpp core/devices/opl3.cpp core/devices/rtl8029.cpp core/net/nat.cpp
+  core/devices/pci.cpp core/devices/ide.cpp core/devices/floppy.cpp core/devices/vga.cpp core/devices/cirrus.cpp core/devices/blitter.cpp core/devices/audio.cpp core/devices/sb16.cpp core/devices/ac97.cpp core/devices/opl3.cpp core/devices/rtl8029.cpp core/net/nat.cpp
   core/usb/device.cpp core/usb/hid.cpp core/usb/stick.cpp core/usb/uhci.cpp
   core/probe_report.cpp core/bench/minicpu.cpp core/bench/corebench.cpp core/jit/jitmem_probe.cpp core/jit/jit.cpp
   core/cpu/cpu.cpp core/cpu/protect.cpp core/cpu/decode.cpp core/cpu/exec.cpp core/cpu/fpu.cpp core/cpu/fpu_fast.cpp core/cpu/float80.cpp core/cpu/simd.cpp core/cpu/float32.cpp core/cpu/msr.cpp)

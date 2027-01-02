@@ -1,4 +1,4 @@
-"""Is this a picture of the Windows 98 desktop with nothing in front of it? desktop.py PICTURE.png (no Pillow needed)
+"""Is this a picture of the desktop of Windows 98 or 2000 with nothing in front of it? desktop.py PICTURE.png (no Pillow needed)
 With "cpu-z" after the picture: is the window of CPU-Z in the middle of it, and nothing else?
 
 The background is plain, or dark blue with the words "Windows 98" in a corner: now and then
@@ -36,7 +36,7 @@ def pixel(x, y):
     return tuple(palette[v[0] * 3:v[0] * 3 + 3]) if color == 3 else tuple(v[:3])
 
 
-BACKGROUNDS = (85, 170, 170), (0, 128, 128), (0, 0, 128)
+BACKGROUNDS = (85, 170, 170), (0, 128, 128), (0, 0, 128), (58, 110, 165)
 
 
 def near(p, q): return all(abs(a - b) < 24 for a, b in zip(p, q))
@@ -52,7 +52,7 @@ if sys.argv[2:] == ['cpu-z']:
 
 middle = [pixel(width // 2 + dx * 20, height // 2 + dy * 20) for dx in range(-4, 5) for dy in range(-4, 5)]
 background = max(sum(near(p, color) for p in middle) for color in BACKGROUNDS)
-bar = sum(near(pixel(x, height - 14), (192, 192, 192)) or near(pixel(x, height - 14), (198, 198, 198)) for x in range(width // 3, width - 90, 5))
+bar = sum(near(pixel(x, height - 14), (192, 192, 192)) or near(pixel(x, height - 14), (198, 198, 198)) or near(pixel(x, height - 14), (212, 208, 200)) for x in range(width // 3, width - 90, 5))
 ok = background >= len(middle) - 4 and bar > 40
 if not ok: print(f'not the empty desktop: {width}x{height}, {background} of {len(middle)} points are background, taskbar {bar}')
 sys.exit(0 if ok else 1)

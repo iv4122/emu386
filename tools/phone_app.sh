@@ -103,10 +103,23 @@ if MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -e nasm -f bin -o /dev/stdout "$(w
         line cls; before=$(gaps); line "a:sound ${n%% *}"; wait_for 10 done || bad "sound: ${n#* }"
         check "$(($(gaps) - before))" 0 "sound without a gap: ${n#* }"
     done
+    back; test_ set --es image test-b --es name sound --es value ac97 > /dev/null; boot test-b 4   # the card for Windows 2000
+    for n in "6 AC'97, 44100 Hz in stereo" "7 AC'97, 8000 Hz, and recording"; do
+        line cls; before=$(gaps); line "a:sound ${n%% *}"; wait_for 10 done || bad "sound: ${n#* }"
+        check "$(($(gaps) - before))" 0 "sound without a gap: ${n#* }"
+    done
     sh "logcat -d -s emu386" | grep -q "sound: AAUDIO_OK" && ok "the phone plays it" || bad "the phone does not play it"
     sleep 5; check "$(sh dumpsys media.audio_flinger | tr -d '\r' | grep -c " yes  *$(sh pidof $app)/")" 0 "no sound output is open while it is silent"
     back; sh "rm -f $files/media/$sound $files/media/$sound.changes"
 else echo "skip  sound: nasm not found in WSL"; fi
+
+# --- a new PC for Windows 2000 gets the newer hardware, and the power button reaches it
+new=$(test_ create --es name test-new --es system win2000 --ei mb 100)
+json=$(sh "cat $files/images/$new/machine.json" | tr -d ' \r\n'); right=0
+for want in '"profile":"nt"' '"ram_mb":512' '"sound":"ac97"' '"video":"cirrus"' '"usb":"uhci"'; do case $json in *$want*) right=$((right + 1));; esac; done
+check $right 5 "a new PC for Windows 2000 has the newer hardware"
+open_ $new; wait_for 20 "No bootable device" && ok "it starts and finds its empty disk" || bad "start of the newer PC"
+check "$(test_ power)" ok "its power button"; back; test_ delete --es image $new > /dev/null
 
 # --- reset, export
 check "$(test_ reset --es image test-b)" ok "reset to clean"

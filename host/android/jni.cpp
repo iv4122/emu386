@@ -120,6 +120,7 @@ NATIVE(void, stop)(JNIEnv*, jobject) {
 }
 NATIVE(void, pause)(JNIEnv*, jobject, jboolean on) { RUNNING(); runner_->pause(on); }
 NATIVE(void, reset)(JNIEnv*, jobject) { RUNNING(); runner_->post([](Machine& m) { m.request_reset(); }); }
+NATIVE(void, powerButton)(JNIEnv*, jobject) { RUNNING(); runner_->post([](Machine& m) { if (m.power) m.power->press_button(); }); }
 NATIVE(void, key)(JNIEnv*, jobject, jint code, jboolean down) {
     RUNNING();
     runner_->key(uint16_t(code), down);

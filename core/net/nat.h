@@ -25,6 +25,7 @@ public:
 
     void frame(const uint8_t* data, size_t size, uint64_t now);  // from the guest. `now`: in ns
     void poll(uint64_t now);                                     // looks at the sockets and sends what has arrived
+    void announce();                                             // a packet to everybody that nobody waits for
     bool busy() const { return !tcp_.empty() || !udp_.empty() || !queue_.empty() || names_waiting_; }
 
 private:

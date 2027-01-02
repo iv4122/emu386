@@ -83,6 +83,7 @@ template <class F> void Machine::sections(F&& each) {
     each("SND ", 1, [this](StateIo& s) {
         audio.state(s);
         if (sb16) sb16->state(s);
+        if (ac97) ac97->state(s);
     }, 2);
     each("NET ", 1, [this](StateIo& s) { if (network) network->state(s); }, 2);
     each("USB ", 1, [this](StateIo& s) { if (usb) usb->state(s); }, 3);

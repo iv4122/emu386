@@ -16,7 +16,7 @@ namespace emu {
 template <class T> struct CardName { T card; const char* name; };
 constexpr CardName<Profile> kProfiles[] = {{Profile::Win98, "win98"}, {Profile::Nt, "nt"}};
 constexpr CardName<VideoCard> kVideoCards[] = {{VideoCard::Vga, "vga"}, {VideoCard::Cirrus, "cirrus"}};
-constexpr CardName<SoundCard> kSoundCards[] = {{SoundCard::None, "none"}, {SoundCard::Sb16, "sb16"}};
+constexpr CardName<SoundCard> kSoundCards[] = {{SoundCard::None, "none"}, {SoundCard::Sb16, "sb16"}, {SoundCard::Ac97, "ac97"}};
 constexpr CardName<NetworkCard> kNetworkCards[] = {{NetworkCard::None, "none"}, {NetworkCard::Rtl8029, "rtl8029"}};
 constexpr CardName<UsbController> kUsbControllers[] = {{UsbController::None, "none"}, {UsbController::Uhci, "uhci"}};
 template <class T, size_t N> bool find_card(const CardName<T> (&all)[N], const std::string& name, T& out) {

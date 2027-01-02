@@ -8,6 +8,7 @@ namespace {
 enum : uint8_t { BUSY = 0x80, READY = 0x40, FAULT = 0x20, SEEK_DONE = 0x10, DRQ = 8, ERR = 1 };
 enum : uint8_t { E_ABORT = 4, E_NOT_FOUND = 0x10 };
 constexpr uint8_t kIdle = READY | SEEK_DONE;
+constexpr uint8_t kRefused = READY | SEEK_DONE | ERR;
 constexpr uint16_t kPorts[2] = {0x1F0, 0x170}, kControl[2] = {0x3F6, 0x376};
 constexpr int kIrq[2] = {14, 15};
 constexpr uint32_t kMaxMultiple = 16;
@@ -103,6 +104,8 @@ void Ide::map() {
 
 bool Ide::wide(uint16_t port) const { return port == 0x1F0 || port == 0x170 || (bm_base_ && (port & 0xFFF0) == bm_base_); }
 
+bool Ide::refuses() const { return m_.config.profile == Profile::Nt; }
+
 void Ide::raise(int n, bool on) {
     Channel& c = ch_[n];
     c.interrupt = on;
@@ -155,7 +158,9 @@ uint32_t Ide::io_read(uint16_t port, int size) {
     const bool alternate = port == kControl[n];
     if (d.kind == Kind::None) {  // the other drive answers for a missing one
         if (c.drive[!c.control_select].kind == Kind::None) return port & 7 && !alternate ? 0x7F : ~0u;
-        return 0;
+        if (d.status != kRefused || !refuses()) return 0;
+        if (alternate || (port & 7) == 7) { if (!alternate) raise(n, false); return kRefused; }
+        return (port & 7) == 1 ? E_ABORT : 0;
     }
     if (alternate) return d.status;
     switch (port & 7) {
@@ -214,7 +219,10 @@ void Ide::io_write(uint16_t port, uint32_t value, int size) {
     }
     if ((port & 7) == 0) { data_write(n, value, size); return; }
     if ((port & 7) == 7) { command(n, v); return; }
-    if ((port & 7) == 6) c.control_select = v >> 4 & 1;
+    if ((port & 7) == 6) {
+        c.control_select = v >> 4 & 1;
+        if (Drive& d = c.selected(); d.kind == Kind::None && refuses()) d.status = 0;
+    }
     if (c.selected().status & BUSY) return;
     for (Drive& d : c.drive) {  // both drives listen
         switch (port & 7) {
@@ -252,7 +260,10 @@ void Ide::set_address(Drive& d, uint64_t sector) {
 void Ide::command(int n, uint8_t v) {
     Channel& c = ch_[n];
     Drive& d = c.selected();
-    if (d.kind == Kind::None) return;
+    if (d.kind == Kind::None) {
+        if (refuses() && v != 0x90 && c.drive[!c.control_select].kind != Kind::None) { d.status = kRefused; raise(n, true); }
+        return;
+    }
     raise(n, false);
     if (d.kind == Kind::Cd && v == 0x08) {  // DEVICE RESET works even while busy
         m_.clock.cancel(c.timer);

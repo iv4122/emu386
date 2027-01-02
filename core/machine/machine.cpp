@@ -18,6 +18,7 @@ Machine::Machine(MachineConfig c)
         add_acpi_tables();
     }
     if (config.sound == SoundCard::Sb16) sb16 = std::make_unique<Sb16>(*this);
+    if (config.sound == SoundCard::Ac97) ac97 = std::make_unique<Ac97>(*this);
     if (config.network == NetworkCard::Rtl8029) network = std::make_unique<Rtl8029>(*this, config.nat);
     if (config.usb == UsbController::Uhci) usb = std::make_unique<Uhci>(*this, std::move(config.stick));
     map_io(&misc, 0x80, 1);
@@ -45,6 +46,7 @@ void Machine::reset() {
     fw_cfg.reset();
     if (power) power->reset();
     if (sb16) sb16->reset();
+    if (ac97) ac97->reset();
     if (network) network->reset();
     if (usb) usb->reset();
     cpu.set_a20(true);

@@ -9,6 +9,8 @@ object Native {
     external fun stop()
     external fun pause(on: Boolean)
     external fun reset()
+    /** The power button of a PC with ACPI. */
+    external fun powerButton()
     external fun key(code: Int, down: Boolean)
     external fun mouse(dx: Int, dy: Int, wheel: Int, buttons: Int)
     /** The PC has a driver for the USB tablet, so `point` works. */

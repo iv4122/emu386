@@ -268,11 +268,18 @@ bool Disk::save_as(const std::string& path, std::string& error) {
     const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
     std::vector<uint8_t> buf(kCluster);
     bool ok = fd >= 0;
+    uint64_t data = 0;  // up to here the original has nothing but a hole
     for (uint64_t at = 0; ok && at < size_; at += kCluster) {
         const size_t n = size_t(std::min<uint64_t>(kCluster, size_ - at));
+        if (table_.empty() || !table_[size_t(at / kCluster)]) {
+            if (at >= data) {
+                const off_t next = lseek(base_, off_t(at), SEEK_DATA);
+                data = next >= 0 ? uint64_t(next) : errno == ENXIO ? size_ : at;  // ENXIO: only a hole until the end
+            }
+            if (at + n <= data) continue;
+        }
         ok = read(at, buf.data(), n);
-        bool empty = true;
-        for (size_t k = 0; k < n && empty; k++) empty = !buf[k];
+        const bool empty = !buf[0] && !std::memcmp(buf.data(), buf.data() + 1, n - 1);
         if (ok && !empty) ok = write_all(fd, at, buf.data(), n);
     }
     ok = ok && fsync(fd) == 0;

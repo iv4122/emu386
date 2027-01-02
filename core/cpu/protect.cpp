@@ -267,10 +267,9 @@ void Cpu::far_return(const Insn* i, uint32_t size, uint32_t extra, bool interrup
     if (interrupt && size == 4 && flags & F_VM && cpl == 0) {
         const uint32_t sp = pop(3);
         const uint16_t sels[SEG_COUNT] = {uint16_t(pop(5)), sel, uint16_t(pop(4)), uint16_t(pop(6)), uint16_t(pop(7)), uint16_t(pop(8))};
-        if (target > 0xFFFF) fault(i, EX_GP);
         r[ESP] = sp;
         enter_v86_segments(sels);
-        eip = target;
+        eip = target & 0xFFFF;  // the manuals promise a fault instead, but Windows 2000 relies on this
         set_eflags(flags, mask | F_VM);
         return update_mode();
     }

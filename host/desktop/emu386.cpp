@@ -40,7 +40,7 @@ Options:
   --temporary       start from the current state, but throw new changes to the hard disk away at the end
   --changes FILE    where changes to a plain .img file are kept (default: thrown away)
   --video CARD      vga: standard VGA. cirrus: Cirrus Logic GD5446, up to 1280x1024 and 16 million colors
-  --sound CARD      none, or sb16: Sound Blaster 16
+  --sound CARD      none, sb16: Sound Blaster 16, or ac97: the sound of an Intel chipset, for Windows 2000 and XP
   --network CARD    none, or rtl8029: NE2000 compatible card, with the Internet connection of this PC behind it
   --usb CONTROLLER  none, or uhci: USB 1.1 with a tablet, which brings the pointer to a place on the screen
   --local           for tests: 10.0.2.2 in the network leads to this PC itself
@@ -433,7 +433,7 @@ int main(int argc, char** argv) {
             info.ram_mb = 512;
         } else if (info.system.rfind("win", 0) == 0) info.ram_mb = 128;
         info.video = VideoCard::Cirrus;
-        info.sound = SoundCard::Sb16;
+        info.sound = info.profile == Profile::Nt ? SoundCard::Ac97 : SoundCard::Sb16;
         info.usb = UsbController::Uhci;
         const long mb = std::atol(args[2].c_str());
         if (mb < 1 || mb > 130000) return fail("the size must be 1 to 130000 MB");
@@ -499,7 +499,7 @@ int main(int argc, char** argv) {
     if (config.mips < 1 || config.mips > 2000) return fail("--mips must be 1 to 2000");
     if (!options["profile"].empty() && !find_card(kProfiles, options["profile"], config.profile)) return fail("--profile must be win98 or nt");
     if (!options["video"].empty() && !find_card(kVideoCards, options["video"], config.video)) return fail("--video must be vga or cirrus");
-    if (!options["sound"].empty() && !find_card(kSoundCards, options["sound"], config.sound)) return fail("--sound must be none or sb16");
+    if (!options["sound"].empty() && !find_card(kSoundCards, options["sound"], config.sound)) return fail("--sound must be none, sb16 or ac97");
     if (!options["network"].empty() && !find_card(kNetworkCards, options["network"], config.network)) return fail("--network must be none or rtl8029");
     if (!options["usb"].empty() && !find_card(kUsbControllers, options["usb"], config.usb)) return fail("--usb must be none or uhci");
     if (config.stick && config.usb == UsbController::None) return fail("--stick needs --usb uhci");

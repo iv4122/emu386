@@ -10,6 +10,23 @@ namespace emu {
 
 class Machine;
 
+// What a sound card plays next: about a millisecond, at the sample rate of the card
+struct Piece {
+    std::vector<int16_t> samples;             // left and right in turns
+    uint64_t start = 0, end = 0;              // in ps
+    int16_t before[2] = {};                   // the last sample of the piece before. It stays as long as nothing follows
+    void over() {
+        if (!samples.empty()) { before[0] = samples[samples.size() - 2]; before[1] = samples.back(); }
+        samples.clear();
+    }
+    void mix(uint64_t first, int count, int32_t* to, uint32_t rate, const int32_t (&gain)[2], int shift) const;
+    void state(StateIo& s) {
+        s.list(samples, 4096);
+        s(start, end, before);
+        s.check(samples.size() % 2 == 0);
+    }
+};
+
 class Audio {
 public:
     static constexpr uint32_t kRate = 48000;

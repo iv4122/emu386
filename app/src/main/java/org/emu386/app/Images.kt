@@ -184,7 +184,7 @@ class Library(context: Context) {
 
     /** Puts an imported image into the list. */
     fun accept(i: Imported, name: String?, system: String?): PcImage {
-        if (!i.hasSettings) File(i.folder, "machine.json").writeText(JSONObject().put("name", name ?: i.suggestedName).put("system", system ?: "other").put("profile", "win98").put("disk", "disk.img").put("video", "cirrus").put("sound", "sb16").put("usb", "uhci").toString(2))
+        if (!i.hasSettings) File(i.folder, "machine.json").writeText(hardwareFor(system ?: "other").put("name", name ?: i.suggestedName).toString(2))
         val image = PcImage(i.folder)
         image.second = ""  // these belong to the phone the image comes from
         image.cd = ""
@@ -199,10 +199,14 @@ class Library(context: Context) {
     fun create(name: String, system: String, megabytes: Int, cd: String = ""): PcImage {
         val folder = temporaryFolder()
         Native.createDisk(File(folder, "disk.img").path, megabytes.toLong() shl 20)?.let { folder.deleteRecursively(); throw IOException(it) }
-        File(folder, "machine.json").writeText(JSONObject().put("name", name).put("system", system).put("profile", "win98").put("disk", "disk.img")
-            .put("boot", if (cd.isEmpty()) "cda" else "dca").put("cd", cd).put("ram_mb", if (system == "freedos") 64 else 128)
-            .put("video", "cirrus").put("sound", "sb16").put("usb", "uhci").toString(2))
+        File(folder, "machine.json").writeText(hardwareFor(system).put("name", name).put("boot", if (cd.isEmpty()) "cda" else "dca").put("cd", cd).toString(2))
         return publish(folder, name)
+    }
+    /** Windows 2000 and XP get a newer PC than the others, see core/machine/machine.h. */
+    private fun hardwareFor(system: String): JSONObject {
+        val newer = system in NEWER
+        return JSONObject().put("system", system).put("profile", if (newer) "nt" else "win98").put("disk", "disk.img")
+            .put("ram_mb", if (newer) 512 else if (system == "freedos") 64 else 128).put("video", "cirrus").put("sound", if (newer) "ac97" else "sb16").put("usb", "uhci")
     }
 
     fun duplicate(image: PcImage, progress: Progress): PcImage {
@@ -289,6 +293,8 @@ class Library(context: Context) {
     companion object {
         private var cleaned = false
         val FLOPPY_SIZES = setOf(368640L, 737280L, 1228800L, 1474560L, 2949120L)
+        /** Systems that need the PC with a Pentium III and ACPI, and a larger disk. */
+        val NEWER = setOf("win2000", "winxp")
         val SYSTEMS = linkedMapOf("freedos" to "DOS", "win98" to "Windows 98", "win2000" to "Windows 2000", "winxp" to "Windows XP", "other" to "Other")
 
         /** Copies without writing blocks of zeros, so that empty parts of a disk take no space. */

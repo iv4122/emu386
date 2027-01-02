@@ -34,6 +34,11 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `app-usb-stick.png` | M9: a CD, a floppy or a USB stick can be put in while the PC runs | phone |
 | `app-settings-usb.png` | M9: settings of a PC, with USB and touch | phone |
 | `phone-m11-linux-acpi.png` | M11: Linux on the second kind of PC, with a Pentium III and ACPI | phone * |
+| `phone-m12-windows2000.png` | M12: Windows 2000 in the app | phone |
+| `phone-m12-setup.png` | M12: the setup of Windows 2000 while it runs on the phone | phone * |
+| `phone-m12-cpu-z.png` | M12: CPU-Z shows the Pentium III | phone * |
+| `phone-m12-devices.png` | M12: Device Manager of Windows 2000: everything found | phone * |
+| `phone-m12-internet.png` | M12: Internet Explorer opens a page | phone * |
 | `app-new-disk.png` | M6: a new PC that will install Windows 98 from the CD | phone |
 | `phone-m6-sideways.png` | M6: Windows 98 with CPU-Z, held sideways | phone |
 | `pc-m5-windows98-setup.png`, `pc-m5-windows98-welcome.png` | M5: Windows 98 setup, and its first start | PC |

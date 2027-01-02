@@ -331,6 +331,9 @@ int main() {
     };
     check(ask_mac(kRouter) == 1 && get32(&g.arp[0][14]) == kRouter && std::memcmp(&g.arp[0][8], g.router_mac, 6) == 0 && std::memcmp(&g.arp[0][18], kMac, 6) == 0, "ARP knows the router");
     check(ask_mac(kDns) == 1 && ask_mac(kMe) == 0 && ask_mac(0x0A000263) == 0, "ARP is silent for our own address and for nobody");
+    const size_t heard = g.udp.size();
+    g.nat.announce();
+    check(g.udp.size() == heard + 1 && g.udp.back().first == 9 && !g.nat.busy(), "the network is not silent while nothing happens");
 
     Bytes ping{8, 0, 0, 0, 0x55, 0x66, 0, 1, 'h', 'e', 'l', 'l', 'o'};
     const uint32_t c = ~ones(ping.data(), ping.size());

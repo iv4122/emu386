@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Toast
 import org.emu386.app.Ui.choose
 import org.emu386.app.Ui.column
 import org.emu386.app.Ui.confirm
@@ -57,6 +58,7 @@ class SettingsActivity : BaseActivity() {
         }
         val systems = Library.SYSTEMS.toList()
         line("System", Library.SYSTEMS[image.system] ?: "Other") { choose("System", systems.map { it.second }, systems.indexOfFirst { it.first == image.system }) { change { image.system = systems[it].first } } }
+        line("Kind of PC", KINDS[image.profile] ?: image.profile) { Toast.makeText(this, "This is fixed when the PC is created, because Windows is installed for it.", Toast.LENGTH_LONG).show() }
         line("Memory", "${image.ramMb} MB") {
             val phone = ActivityManager.MemoryInfo().also(getSystemService(ActivityManager::class.java)::getMemoryInfo).totalMem shr 20
             val sizes = MEMORY.filter { it <= phone / 4 }
@@ -100,7 +102,8 @@ class SettingsActivity : BaseActivity() {
     private companion object {
         val MEMORY = listOf(4, 8, 16, 32, 64, 128, 256, 512, 1024)
         val VIDEO = listOf("cirrus" to "Cirrus Logic GD5446, up to 1024x768 in color", "vga" to "VGA, 640x480 with 16 colors")
-        val SOUND = listOf("sb16" to "Sound Blaster 16", "none" to "None, only the PC speaker")
+        val KINDS = mapOf("win98" to "Pentium, for Windows 98 and DOS", "nt" to "Pentium III with ACPI, for Windows 2000 and XP")
+        val SOUND = listOf("sb16" to "Sound Blaster 16, for Windows 98 and DOS", "ac97" to "Intel AC'97, for Windows 2000 and XP", "none" to "None, only the PC speaker")
         val NETWORK = listOf("none" to "Off", "rtl8029" to "On: Realtek RTL8029, goes through this phone's connection")
         val USB = listOf("uhci" to "On: exact touches and a USB stick", "none" to "Off")
         val TOUCH = listOf("direct" to "The pointer goes to the finger", "touchpad" to "Like the touchpad of a laptop")

@@ -160,6 +160,16 @@ uint32_t Nat::host_address(uint32_t address) const {
     return first == 0 || first == 127 || first >= 224 ? 0 : address;  // this device itself, groups and broadcasts
 }
 
+// Something like this is always to be heard in a real network. Windows 2000 takes one where nothing arrives for a dead one, and
+// then Internet Explorer doesn't even try to open a page.
+void Nat::announce() {
+    if (busy()) return;
+    static constexpr uint8_t kNothing[18] = {};
+    send_udp(kRouter, 9, 9, kNothing, sizeof kNothing, 0xFFFFFFFF);  // port 9: "discard"
+    flush();
+    queue_.clear();  // it is not important enough to wait
+}
+
 void Nat::frame(const uint8_t* data, size_t size, uint64_t now) {
     now_ = now;
     if (size < 14) return;

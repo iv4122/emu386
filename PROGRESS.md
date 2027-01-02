@@ -583,3 +583,56 @@ The app can already start images of the new kind, but it does not create them ye
 SSE and MMX are exact but not compiled, so programs that use them a lot will be slow.
 
 **M11 passed.** Next is M12: AC'97 sound, then Windows 2000.
+
+## Iteration 15 - Windows 2000 (M12) (2027-01-01)
+
+**Done**
+- **Windows 2000 Advanced Server SP4 installs from its CD and runs**, on the PC and on the phone, without a change to Windows and without any driver from outside. It chooses
+  the ACPI version of its kernel, switches the PC off by itself, and finds all cards: graphics, sound, network, USB.
+- **New sound card, Intel AC'97** (`core/devices/ac97.cpp`), for the newer PC only. 8,000 to 48,000 Hz, 16-bit stereo; recording gives silence. The Sound Blaster stays for DOS and Windows 98.
+- **Images** `win2000-clean` and `win2000-ready`, made by `tools/make_windows2000_image.sh` without a hand on the keyboard: 800x600 in 16-bit color, signs in by itself, CPU-Z on the desktop.
+- **CPU-Z 2.15** runs in Windows 2000. Newer versions need functions that it doesn't have.
+- **App 0.11:** a new disk for Windows 2000 or XP gets the newer PC (Pentium III, ACPI, 512 MB, 10 GB, AC'97). The menu has a *Power button*: Windows then shuts down by itself.
+- **Tests:** `tests/win2000/`, two new tones for the sound test, the registers of the graphics card in all their places, a missing drive, a quiet network.
+  `tests/win98/boots.sh` and `tools/phone_windows.sh` (was `phone_windows98.sh`) know both systems. Both installations share `tools/windows/install.sh`.
+
+**Findings**
+- *Two errors stopped Windows 2000, and both were old ones of mine.*
+  1. *Blue screen 7F while it looked for devices.* It runs the program in the graphics card's ROM in virtual 8086 mode. When that makes an error, the kernel passes it on and returns
+     with a number in EIP whose upper half is the segment. The manuals promise a fault for this. Windows relies on there being none, and Bochs gives none either.
+  2. *A white screen after the setup.* Its graphics driver waits for the drawing unit through registers at B800:0. Writing them there worked, reading gave FF: busy forever.
+     Windows 98 reads them in another place.
+- *The start was waiting, not working.* For 6 seconds the processor had nothing to do: Windows asked two drives that don't exist who they are, 3 seconds each. In the newer PC they are refused at once.
+- *Our network was too quiet.* Windows 2000 takes a network where nothing arrives for a dead one, so Internet Explorer didn't even try. After one `ping` it worked, and that showed the reason.
+  Now the router is heard every 10 seconds.
+- *Signing in by itself worked once and then never again:* with an empty password, Windows switches it off. I noticed only because I started the same disk twice.
+- *The clock was an hour late, but only at the first start of the finished image.* I saw it in a picture that I took for the documentation, after all tests had passed. Windows had been installed in June
+  and changed to winter time by itself, while the clock of the phone had done that already. Now the tick for it is taken away during setup, and both images were made and tested again.
+- *Saving a 10 GB disk took a minute,* because empty places were read too, and looked at byte by byte. Now it takes a third of that.
+- *Dead ends:* four other answers for the missing drives changed nothing. And I edited a script while it was running, which broke its last line.
+- *Three wrong alarms came from my own test on the phone:* it took the sign-in of Windows 2000, which is quiet for two seconds, for the finished desktop; then it tapped beside the icon, because
+  the phone lay on its side and the picture had turned back.
+- *The images take 1 GB each on the PC, not 10:* the scripts now tell the Windows drive to leave out the empty part of the disk.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| Complete installation on the phone, with the compiler | 190,629 million instructions in 533 s = **357 million/s**. The settings for *ready*: 22 s more |
+| The same on the PC, with the interpreter | **The same disks to the last bit**: `win2000-clean` SHA-256 `4201cb9f...`, `win2000-ready` `852c87b0...`. 210 million/s |
+| 10 starts in a row on the PC, `tests/win98/boots.sh` | 10 of 10 for `win2000-clean` and for `win2000-ready`, each with a clean disk afterwards |
+| Programs, `tests/win2000/programs.sh` | CPU-Z opens from its shortcut, all pages, 499 to 500 MHz, closes. Device Manager without an unknown device. Sound recorded. CHKDSK finds no error |
+| Windows 2000 in the app, `tools/phone_windows.sh` | 10 of 10 starts, desktop after **21.4 to 23.2 s**, no gap in the sound, the session survives the end of the app, touch exact at 10 of 10 places both ways round, CPU-Z opens, starts after a power cut, disk clean |
+| Windows 98 in the app, `tools/phone_windows.sh` | 10 of 10 starts, desktop after 6.6 to 11.2 s (eight of them at most 7.0), the session survives the end of the app, touch exact at 10 of 10 places, CPU-Z opens, disk clean |
+| Complete Windows 98 installation | **The same disks as in M9 and M11**: `win98-clean` SHA-256 `e01792f3...`, `win98-ready` `9b490ed3...` |
+| PC tests in three builds, longest variant (`tools/test.sh full`) | 23 of 23 passed in each |
+| Compiler against interpreter, on the phone | 20,000 random programs, all equal |
+| The app, `tools/phone_app.sh` | 43 of 43 |
+| Saving a 10 GB image, old and new way | The same disk. 53 s before, 19 s now, both measured at the same time |
+
+**Known limits:** the sound card records silence. Internet Explorer 5 opens plain http pages; most of today's sites need encryption that it doesn't know. CPU-Z finds no temperature
+and no memory modules, because there are none. Its own speed test gives 0.2 points on the phone.
+
+The power button shuts Windows down in 1.5 s and leaves a clean disk.
+
+**M12 passed.** Next is M13: Windows XP.

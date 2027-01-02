@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../machine/clock.h"
+#include "audio.h"
 #include "device.h"
 #include "opl3.h"
 
@@ -62,9 +63,7 @@ private:
     uint32_t rate_ = 11025, block_ = 0;
     Transfer now_;
     bool end_repeat_ = false;         // stop after this block
-    std::vector<int16_t> piece_;      // left and right in turns
-    uint64_t piece_start_ = 0, piece_end_ = 0;  // in ps
-    int16_t before_[2] = {};          // the last sample of the piece before
+    Piece piece_;
     uint8_t reference_ = 0x80, step_ = 1;
     bool want_reference_ = false;
 

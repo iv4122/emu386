@@ -50,6 +50,7 @@ class TestReceiver : BroadcastReceiver() {
             "insert" -> return Native.insert(i.getStringExtra("drive")!!, library.medium(name)?.path ?: "")
             "point" -> { if (!Native.pointerReady()) return "no pointer"; Native.point(i.getIntExtra("x", 0), i.getIntExtra("y", 0), i.getIntExtra("wheel", 0), i.getIntExtra("buttons", 0)) }
             "fingers" -> fingers(context, i)
+            "power" -> Native.powerButton()
             "text" -> return Native.screenText() ?: "(graphics)"
             "status" -> return Native.status() ?: "(not running)"
             "shot" -> return Native.screenshot(file!!.path).toString()

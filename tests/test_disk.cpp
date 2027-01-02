@@ -12,6 +12,7 @@
 
 #include "disk/disk.h"
 #include "machine/library.h"
+#include "machine/machine.h"
 #include "util/png.h"
 
 using namespace emu;
@@ -236,6 +237,41 @@ void library() {
 
 }  // namespace
 
+// What a driver sees that looks for a second drive next to the first one
+void missing_drive() {
+    for (Profile profile : {Profile::Win98, Profile::Nt}) {
+        const std::string path = folder + (profile == Profile::Nt ? "/nt.img" : "/98.img");
+        CHECK(create_empty_image(path, 1 << 20, error));
+        MachineConfig c;
+        c.ram_mb = 4;
+        c.profile = profile;
+        c.bios.assign(0x10000, 0xF4);
+        c.vga_bios.assign(0x8000, 0);
+        CHECK((c.hard_disk[0] = Disk::open(path, Mode::Temporary, "", error, folder)) != nullptr);
+        Machine m(std::move(c));
+        auto in = [&](uint16_t port) { return m.io_read(port, 1) & 0xFF; };
+        auto irq = [&] { m.io_write(0xA0, 0x0A, 1); return bool(m.io_read(0xA0, 1) & 0x40); };
+        for (auto [at, v] : {std::pair<uint32_t, uint32_t>{0x04, 1}, {0x40, 0x80008000}}) {  // as the BIOS does: switch the controller on
+            m.io_write(0xCF8, 0x80000900 | at, 4);
+            m.io_write(0xCFC, v, 4);
+        }
+        m.io_write(0x3F6, 4, 1);  // reset
+        m.io_write(0x3F6, 0, 1);
+        CHECK(in(0x1F7) == 0x50);
+        const bool refused = profile == Profile::Nt;
+        m.io_write(0x1F6, 0xB0, 1);
+        m.io_write(0x1F4, 0x55, 1);
+        CHECK(in(0x1F7) == 0 && in(0x3F6) == 0 && in(0x1F4) == 0 && !irq());
+        m.io_write(0x1F7, 0xA1, 1);
+        CHECK(irq() == refused && in(0x3F6) == (refused ? 0x51u : 0u) && in(0x1F1) == (refused ? 4u : 0u));
+        CHECK(in(0x1F7) == (refused ? 0x51u : 0u));
+        m.io_write(0x1F6, 0xB0, 1);
+        CHECK(in(0x1F7) == 0);
+        m.io_write(0x1F6, 0xA0, 1);
+        CHECK(in(0x1F7) == 0x50);
+    }
+}
+
 int main() {
     char name[] = "/tmp/test_disk-XXXXXX";
     if (!mkdtemp(name)) return 2;
@@ -245,6 +281,7 @@ int main() {
     stamps();
     power_cut();
     library();
+    missing_drive();
     if (system(("rm -r " + folder).c_str()) != 0) return 2;
     std::printf(failures ? "%d checks failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;

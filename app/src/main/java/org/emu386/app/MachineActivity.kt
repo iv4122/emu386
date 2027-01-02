@@ -257,6 +257,7 @@ class MachineActivity : BaseActivity() {
             item("Special keys…") { choose("Special keys", SPECIAL.map { it.first }, -1) { Session.combination(*SPECIAL[it].second) } }
             if (image.usb != "none") item(if (image.touch == "direct") "Use the screen as a touchpad" else "Pointer goes to the finger") { switchTouch() }
             item("Pause and close") { goBack() }
+            if (image.profile == "nt") item("Power button: shut down") { Native.powerButton() }
             item("Reset…") { confirm("Reset the PC?", "Like the reset button: unsaved work in the PC is lost.", "Reset") { Native.reset() } }
             item("Switch off…") { confirm("Switch off the PC?", "Like pulling the plug: unsaved work in the PC is lost. It is better to shut down the system in the PC first.", "Switch off", ::off) }
             show()

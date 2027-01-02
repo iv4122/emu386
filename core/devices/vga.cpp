@@ -117,6 +117,7 @@ void Vga::write_planes(uint32_t at, uint8_t v) {
 uint32_t Vga::memory_read(uint32_t phys, int size) {
     uint32_t v = 0;
     if (phys - 0xA0000 >= 0x20000) return card_read(phys, size);
+    if (register_window(phys - 0xA0000)) return read_blit_registers(phys & 0xFF, size);
     for (int n = 0; n < size; n++) v |= uint32_t(read_byte(phys - 0xA0000 + uint32_t(n))) << (8 * n);
     return v;
 }

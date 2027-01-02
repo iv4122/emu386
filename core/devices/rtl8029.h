@@ -43,7 +43,7 @@ private:
 
     Machine& m_;
     Nat nat_;
-    Timer look_, transmitted_;
+    Timer look_, transmitted_, regular_;              // the last one: only in the newer PC, the older one stays as it was
     uint64_t quiet_at_ = 0;                           // when the frame on its way to us has arrived, in ns
     uint16_t ports_ = 0;                              // first port, 0: none
     uint8_t memory_[kMemorySize] = {}, names_[32] = {};

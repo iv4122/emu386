@@ -6,7 +6,7 @@
 namespace emu {
 namespace {
 constexpr uint8_t kAddress[6] = {0x02, 0x38, 0x36, 0x00, 0x00, 0x0F};
-constexpr uint64_t kLook = 1 * kMillisecond;
+constexpr uint64_t kLook = 1 * kMillisecond, kRegular = 10 * kSecond;
 }
 
 Rtl8029::Rtl8029(Machine& m, Nat::Options options) : m_(m), nat_(options, [this](const uint8_t* f, size_t n) { return receive(f, n); }) {
@@ -22,8 +22,14 @@ Rtl8029::Rtl8029(Machine& m, Nat::Options options) : m_(m), nat_(options, [this]
         wake();
     };
     transmitted_.fire = [this] { transmitted(); };
+    regular_.fire = [this] {
+        nat_.announce();
+        m_.clock.after(regular_, kRegular);
+    };
     m.clock.add(look_);
     m.clock.add(transmitted_);
+    m.clock.add(regular_);
+    if (m.config.profile == Profile::Nt) m.clock.at(regular_, kRegular);
 }
 
 void Rtl8029::reset() {
@@ -234,6 +240,7 @@ void Rtl8029::state(StateIo& s) {
     s(reg, command_, status_, mask_, data_mode_, transmit_mode_, receive_mode_, first_page_, end_page_, boundary_, current_, transmit_page_);
     s(transmit_status_, receive_status_, address_, groups_, transmit_size_, dma_at_, dma_left_, look_.when, transmitted_.when, quiet_at_);
     s.bytes(memory_, sizeof memory_);
+    if (m_.config.profile == Profile::Nt) s(regular_.when);
     if (s.loading) {
         changed(0x04);
         nat_.reset();
