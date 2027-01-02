@@ -27,25 +27,26 @@ object Session {
         worker.execute { val result = job(); main.post { done(result) } }
     }
 
-    /** `resume`: go on from the saved session. The result is the reason if it did not work. */
-    fun start(context: Context, library: Library, new: PcImage, resume: Boolean, done: (String?) -> Unit) {
+    /** Goes on from the saved session if there is one, unless `fresh`. The result: whether it did, and the reason if it did not work. */
+    fun start(context: Context, library: Library, new: PcImage, fresh: Boolean, done: (resumed: Boolean, error: String?) -> Unit) {
         val previous = image
         image = new
         held.clear()
         val assets = context.applicationContext.assets
-        work<String?>({ error -> if (error != null && image === new) image = null; done(error) }) {
+        work<Pair<Boolean, String?>>({ (resumed, error) -> if (error != null && image === new) image = null; done(resumed, error) }) {
             running = null
             if (previous != null) { keep(previous); Native.stop() }
+            val resume = !fresh && new.state.exists()  // not earlier: this same PC may have been saving its session until now
             if (!resume) new.forgetSession()
             val second = library.find(new.second)
             val now = System.currentTimeMillis()
-            val options = JSONObject().put("folder", new.folder.path).put("mips", new.mips).put("interpret", if (new.interpret) 1 else 0).put("microphone", if (new.microphone) 1 else 0)
+            val options = JSONObject().put("folder", new.folder.path).put("mips", new.mips).put("interpret", if (new.interpret) 1 else 0).put("microphone", if (new.microphone) 1 else 0).put("camera", if (new.camera != "off") 1 else 0)
                 .put("time", (now + TimeZone.getDefault().getOffset(now)) / 1000)
                 .put("second", second?.folder?.path ?: "")
                 .put("cd", library.medium(new.cd)?.path ?: "").put("floppy", library.medium(new.floppy)?.path ?: "").put("stick", library.medium(new.stick)?.path ?: "")
                 .put("state", if (resume) new.state.path else "")
             fun firmware(name: String) = assets.open("firmware/$name").use { it.readBytes() }
-            Native.start(options.toString(), firmware(if (new.profile == "nt") "bios-nt.bin" else "bios.bin"), firmware(if (new.video == "cirrus") "vgabios-cirrus.bin" else "vgabios.bin"))
+            resume to Native.start(options.toString(), firmware(if (new.profile == "nt") "bios-nt.bin" else "bios.bin"), firmware(if (new.video == "cirrus") "vgabios-cirrus.bin" else "vgabios.bin"))
                 .also { if (it == null) running = new.folder.name }
         }
     }
@@ -72,6 +73,14 @@ object Session {
         image.microphone = on
         image.save()
         work<Unit>({}) { Native.microphone(on) }
+    }
+
+    /** `side`: "back", "front" or "off". */
+    fun camera(side: String) {
+        val image = image ?: return
+        image.camera = side
+        image.save()
+        work<Unit>({}) { Native.camera(side != "off") }
     }
 
     /** Renews the picture in the list. Now and then while the machine runs, because at the end its screen is usually black. */

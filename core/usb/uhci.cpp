@@ -124,6 +124,7 @@ void Uhci::plug(std::unique_ptr<UsbDevice> device) {
 }
 void Uhci::plug_stick(std::unique_ptr<Disk> disk) { plug(disk ? std::make_unique<UsbStick>(std::move(disk)) : nullptr); }
 void Uhci::plug_keyboard() { plug(std::make_unique<UsbKeyboard>()); }
+void Uhci::plug_camera() { plug(std::make_unique<UsbCamera>(camera_source)); }
 
 UsbDevice* Uhci::find(int address) const {
     for (const Port& p : ports_)
@@ -143,6 +144,11 @@ std::string Uhci::describe() const {
         else out += std::string(p.device->name()) + (!p.seen ? ", not seen yet" : p.status & SUSPENDED ? ", sleeps" : p.device->configured() ? ", in use" : p.device->address() ? ", found" : ", not in use") +
                     ", address " + std::to_string(p.device->address());
         if (const auto* s = dynamic_cast<const UsbStick*>(p.device.get())) out += ", " + std::to_string(s->sectors_read()) + " sectors read, " + std::to_string(s->sectors_written()) + " written";
+        if (const auto* c = dynamic_cast<const UsbCamera*>(p.device.get())) {
+            const auto* mode = c->streaming();
+            out += mode ? ", sends " + std::to_string(mode->width) + "x" + std::to_string(mode->height) + (mode->format == 1 ? " JPEG" : " YUY2") : ", off";
+            out += ", " + std::to_string(c->pictures()) + " pictures sent";
+        }
         out += "\n";
     }
     return out;
@@ -344,12 +350,13 @@ bool Uhci::transfer(uint32_t at, uint32_t& next, bool queue, int& left) {
 
 void Uhci::state(StateIo& s) {
     s(reg, command_, status_, interrupts_, frame_, list_, length_, finished_, short_, timer_.when, plug_timer_.when, pulled_at_);
-    enum class Kind : uint8_t { None, Stick, Keyboard } kind = stick() ? Kind::Stick : keyboard() ? Kind::Keyboard : Kind::None;
+    enum class Kind : uint8_t { None, Stick, Keyboard, Camera } kind = stick() ? Kind::Stick : keyboard() ? Kind::Keyboard : camera() ? Kind::Camera : Kind::None;
     s(kind);
     if (s.loading) {
         if (kind == Kind::Stick) s.check(stick());  // the disk is given by the program around the machine
         else if (kind == Kind::Keyboard) { if (!keyboard()) plug_keyboard(); }
-        else if (kind == Kind::None) s.check(!stick());
+        else if (kind == Kind::Camera) { if (!camera()) plug_camera(); }
+        else if (kind == Kind::None) { s.check(!stick()); ports_[1].device.reset(); }
         else s.check(false);
         if (!s.ok) return;
         changed(0x04);

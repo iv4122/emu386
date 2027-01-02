@@ -44,18 +44,31 @@ abstract class BaseActivity : Activity() {
         if (result == RESULT_OK && uri != null) then?.invoke(uri)
     }
 
-    /** Asks the user for the microphone, if Android does not allow it yet. */
-    fun askForMicrophone(then: (Boolean) -> Unit) {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return then(true)
+    /** Asks the user for the microphone or the camera, if Android does not allow it yet. */
+    fun askForMicrophone(then: (Boolean) -> Unit) = askFor(Manifest.permission.RECORD_AUDIO, then)
+    fun askForCamera(then: (Boolean) -> Unit) = if (PhoneCamera.replaced) then(true) else askFor(Manifest.permission.CAMERA, then)
+    private fun askFor(permission: String, then: (Boolean) -> Unit) {
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return then(true)
         answered = then
-        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+        requestPermissions(arrayOf(permission), 1)
     }
     override fun onRequestPermissionsResult(request: Int, permissions: Array<String>, results: IntArray) {
         val then = answered ?: return
         answered = null
         val allowed = results.firstOrNull() == PackageManager.PERMISSION_GRANTED
         then(allowed)
-        if (!allowed) dialog("The microphone stays off", "Android does not let this app use the microphone. If you change your mind: Android's settings, Apps, Emu386, Permissions.").setPositiveButton("OK", null).show()
+        val what = if (permissions.firstOrNull() == Manifest.permission.CAMERA) "camera" else "microphone"
+        if (!allowed) dialog("The $what stays off", "Android does not let this app use the $what. If you change your mind: Android's settings, Apps, Emu386, Permissions.").setPositiveButton("OK", null).show()
+    }
+
+    /** Lets the user choose which camera of the phone the PC gets. */
+    fun chooseCamera(image: PcImage, then: (String) -> Unit) = choose("Camera", CAMERA.map { it.second }, CAMERA.indexOfFirst { it.first == image.camera }) { n ->
+        val side = CAMERA[n].first
+        when {
+            side == "off" -> then(side)
+            image.stick.isNotEmpty() -> dialog("Take out the USB stick first", "The PC has one free USB socket, for a stick or for the camera.").setPositiveButton("OK", null).show()
+            else -> askForCamera { allowed -> then(if (allowed) side else "off") }
+        }
     }
 
     fun open(uri: Uri) = contentResolver.openInputStream(uri) ?: throw IOException("The file can't be opened.")
@@ -63,6 +76,10 @@ abstract class BaseActivity : Activity() {
         if (bytes > library.freeSpace() - (300L shl 20)) throw IOException("This needs ${sizeText(bytes)}, but only ${sizeText(library.freeSpace())} are free.")
     }
 
+    fun chooseMedium(drive: String, image: PcImage, then: (String) -> Unit) {
+        if (drive == "usb" && image.camera != "off") dialog("Switch off the camera first", "The PC has one free USB socket, for a stick or for the camera.").setPositiveButton("OK", null).show()
+        else chooseMedium(drive, when (drive) { "cd" -> image.cd; "usb" -> image.stick; else -> image.floppy }, then)
+    }
     /** Lets the user choose a CD, a floppy or a USB stick, or add one. The result is a name for Library.medium, empty for an empty drive. */
     fun chooseMedium(drive: String, current: String, then: (String) -> Unit) {
         val names = library.mediaFiles(drive).map { it.name }
@@ -80,5 +97,9 @@ abstract class BaseActivity : Activity() {
                 }
             }
         }
+    }
+
+    companion object {
+        val CAMERA = listOf("off" to "Off: the PC has no camera", "back" to "The camera on the back of this phone", "front" to "The camera on the front")
     }
 }

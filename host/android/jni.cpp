@@ -7,6 +7,7 @@
 
 #include "machine/library.h"
 #include "machine/runner.h"
+#include "phone_camera.h"
 #include "phone_microphone.h"
 #include "screen.h"
 #include "speaker.h"
@@ -18,8 +19,9 @@ using namespace emu;
 namespace {
 
 std::shared_mutex mutex_;          // exclusive only while a machine is started or stopped
-std::unique_ptr<Speaker> speaker_;  // these two before the runner, which uses them until its end
+std::unique_ptr<Speaker> speaker_;  // these three before the runner, which uses them until its end
 std::unique_ptr<PhoneMicrophone> microphone_;
+std::unique_ptr<PhoneCamera> camera_;
 std::unique_ptr<Runner> runner_;
 std::atomic<uint64_t> machine_number_ = 0;
 // One for each OpenGL thread: when the app goes from one PC to the next, the old and the new screen exist side by side.
@@ -109,6 +111,11 @@ std::string start(const std::string& options, std::vector<uint8_t> bios, std::ve
     const bool microphone = o.get("microphone", 0.0) != 0;
     microphone_->allow(microphone);
     connect_microphone(*machine, microphone);
+    camera_ = std::make_unique<PhoneCamera>();
+    if (machine->usb) {
+        machine->usb->camera_source = [c = camera_.get()](const UsbCamera::Wish& wish, std::vector<uint8_t>& data) { return c->give(wish, data); };
+        machine->usb->use_camera(o.get("camera", 0.0) != 0);  // also if that was different when the session was kept
+    }
     runner_ = std::make_unique<Runner>(std::move(machine), std::move(r));
     machine_number_++;
     return "";
@@ -128,6 +135,7 @@ NATIVE(void, stop)(JNIEnv*, jobject) {
     runner_.reset();
     speaker_.reset();
     microphone_.reset();
+    camera_.reset();
 }
 // A PC that waits doesn't listen. `microphone`: the user lets this PC use it
 NATIVE(void, pause)(JNIEnv*, jobject, jboolean on, jboolean microphone) {
@@ -141,6 +149,18 @@ NATIVE(void, microphone)(JNIEnv*, jobject, jboolean on) {
     runner_->post([on = bool(on)](Machine& m) { connect_microphone(m, on); });
 }
 NATIVE(void, microphoneTone)(JNIEnv*, jobject, jint hertz) { RUNNING(); microphone_->tone(hertz); }
+// Plugs the USB camera in or pulls it out
+NATIVE(void, camera)(JNIEnv*, jobject, jboolean on) { RUNNING(); runner_->set_camera(on); }
+NATIVE(jboolean, cameraWanted)(JNIEnv*, jobject) { RUNNING(false); return camera_->wanted(); }
+NATIVE(void, cameraClosed)(JNIEnv*, jobject) { RUNNING(); camera_->closed(); }
+NATIVE(void, cameraPicture)(JNIEnv* env, jobject, jobject y, jobject u, jobject v, jint y_row, jint uv_row, jint uv_step, jint width, jint height, jint turn) {
+    RUNNING();
+    Planes p{width, height, nullptr, nullptr, nullptr, y_row, uv_row, uv_step};
+    const auto plane = [&](jobject from, const uint8_t*& to, int64_t needed) { to = static_cast<const uint8_t*>(env->GetDirectBufferAddress(from)); return to && env->GetDirectBufferCapacity(from) >= needed; };
+    const int64_t color = int64_t(uv_row) * (height / 2 - 1) + int64_t(uv_step) * (width / 2 - 1) + 1;
+    if (width < 2 || height < 2 || !plane(y, p.y, int64_t(y_row) * (height - 1) + width) || !plane(u, p.u, color) || !plane(v, p.v, color)) return;
+    camera_->picture(p, turn);
+}
 NATIVE(void, reset)(JNIEnv*, jobject) { RUNNING(); runner_->post([](Machine& m) { m.request_reset(); }); }
 NATIVE(void, powerButton)(JNIEnv*, jobject) { RUNNING(); runner_->post([](Machine& m) { if (m.power) m.power->press_button(); }); }
 NATIVE(void, key)(JNIEnv*, jobject, jint code, jboolean down) {
@@ -188,7 +208,8 @@ NATIVE(jstring, status)(JNIEnv* env, jobject) {
     return text(env, std::string("{\"paused\":") + flag(s.paused) + ",\"off\":" + flag(s.off) + ",\"pointer\":" + flag(s.pointer) + ",\"mips\":" + std::to_string(s.mips) +
                          ",\"busy\":" + std::to_string(s.busy) + ",\"guest_ms\":" + std::to_string(s.guest_ms) + ",\"read\":" + std::to_string(s.sectors_read) +
                          ",\"written\":" + std::to_string(s.sectors_written) + ",\"resets\":" + std::to_string(s.resets) + ",\"sound_ms\":" + std::to_string(speaker_->queue().reserve_ms()) +
-                         ",\"sound_gaps\":" + std::to_string(speaker_->queue().gaps()) + ",\"recording\":" + flag(microphone_->wanted()) + ",\"microphone_open\":" + flag(microphone_->open()) + "}");
+                         ",\"sound_gaps\":" + std::to_string(speaker_->queue().gaps()) + ",\"recording\":" + flag(microphone_->wanted()) + ",\"microphone_open\":" + flag(microphone_->open()) +
+                         ",\"camera_wanted\":" + flag(camera_->wanted()) + ",\"pictures\":" + std::to_string(s.pictures) + "}");
 }
 // The screen as it is now, for the list of systems. False if there is nothing to see, for example after the PC has switched off.
 NATIVE(jboolean, screenshot)(JNIEnv* env, jobject, jstring path) {

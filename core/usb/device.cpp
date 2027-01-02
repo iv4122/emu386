@@ -18,9 +18,9 @@ void UsbDevice::bus_reset() {
     reset();
 }
 
-std::vector<uint8_t> UsbDevice::configuration(uint8_t attributes, const std::vector<uint8_t>& interface) {
+std::vector<uint8_t> UsbDevice::configuration(uint8_t attributes, const std::vector<uint8_t>& interface, uint8_t count) {
     const size_t size = 9 + interface.size();
-    std::vector<uint8_t> c = {9, CONFIGURATION, uint8_t(size), uint8_t(size >> 8), 1, 1, 0, uint8_t(0x80 | attributes), 50};  // 100 mA
+    std::vector<uint8_t> c = {9, CONFIGURATION, uint8_t(size), uint8_t(size >> 8), count, 1, 0, uint8_t(0x80 | attributes), 50};  // 100 mA
     c.insert(c.end(), interface.begin(), interface.end());
     return c;
 }
@@ -70,7 +70,7 @@ int UsbDevice::out(int endpoint, const uint8_t* from, int size) {
 
 bool UsbDevice::describe(int kind, int number, std::vector<uint8_t>& d) const {
     if (kind == DEVICE) {
-        d = {18, DEVICE, 0x10, 0x01, 0, 0, 0, identity_.packet, uint8_t(kVendor), uint8_t(kVendor >> 8), uint8_t(identity_.product), uint8_t(identity_.product >> 8),
+        d = {18, DEVICE, 0x10, 0x01, identity_.kind[0], identity_.kind[1], identity_.kind[2], identity_.packet, uint8_t(kVendor), uint8_t(kVendor >> 8), uint8_t(identity_.product), uint8_t(identity_.product >> 8),
              0x00, 0x01, 1, 2, uint8_t(identity_.serial ? 3 : 0), 1};
     } else if (kind == CONFIGURATION && number == 0) {
         d = descriptor_;
@@ -112,8 +112,8 @@ bool UsbDevice::standard(const Request& r, std::vector<uint8_t>& d) {
             halted_ = 0;
             reset();
             return true;
-        case 0x810A: d = {0}; return configured();                                        // GET_INTERFACE
-        case 0x010B: return configured() && r.value == 0;                                 // SET_INTERFACE
+        case 0x810A: d = {uint8_t(chosen(r.index))}; return configured();                                       // GET_INTERFACE
+        case 0x010B: return configured() && choose(r.index, r.value);                                // SET_INTERFACE
         default: return false;
     }
 }

@@ -40,6 +40,7 @@ protected:
         uint16_t product;                                   // vendor 1209h is shared by open-source projects
         const char *name, *serial;                          // null: no serial number
         uint8_t packet;                                     // largest one of endpoint 0
+        uint8_t kind[3] = {};                               // class, subclass, protocol. 0: see the interfaces
     };
     UsbDevice(const Identity& identity, std::vector<uint8_t> configuration) : identity_(identity), descriptor_(std::move(configuration)) {}
 
@@ -49,11 +50,13 @@ protected:
     virtual int send(int endpoint, uint8_t* data, int size) = 0;
     virtual int receive(int endpoint, const uint8_t* data, int size) { (void)endpoint; (void)data; (void)size; return kRefused; }
     virtual void resumed(int endpoint) { (void)endpoint; }                         // the PC has ended a halt
+    virtual bool choose(int interface, int setting) { (void)interface; return !setting; }  // an alternate setting
+    virtual int chosen(int interface) const { (void)interface; return 0; }
     void halt(int endpoint) { halted_ |= bit(endpoint); }                          // refuse everything until the PC ends it. IN: 80h is added
     bool halted(int endpoint) const { return halted_ & bit(endpoint); }
 
     // For descriptors
-    static std::vector<uint8_t> configuration(uint8_t attributes, const std::vector<uint8_t>& interface);
+    static std::vector<uint8_t> configuration(uint8_t attributes, const std::vector<uint8_t>& interface, uint8_t count = 1);
 
 private:
     enum class Stage : uint8_t { Idle, ToPc, FromPc, Confirm, Refused };

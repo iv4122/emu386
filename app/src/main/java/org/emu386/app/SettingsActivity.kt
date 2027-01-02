@@ -78,6 +78,7 @@ class SettingsActivity : BaseActivity() {
         if (image.usb != "none") line("Touch", TOUCH.firstOrNull { it.first == image.touch }?.second ?: image.touch) {
             choose("Touch", TOUCH.map { it.second }, TOUCH.indexOfFirst { it.first == image.touch }) { change { image.touch = TOUCH[it].first } }
         }
+        if (image.usb != "none" && image.profile == "nt") line("Camera, for Windows XP", CAMERA.firstOrNull { it.first == image.camera }?.second ?: image.camera) { chooseCamera(image) { change { image.camera = it } } }
         line("Speed", SPEEDS.firstOrNull { it.first == image.mips }?.second ?: "${image.mips} million instructions/s") {
             choose("Speed", SPEEDS.map { it.second }, SPEEDS.indexOfFirst { it.first == image.mips }) { change { image.mips = SPEEDS[it].first } }
         }
@@ -87,9 +88,9 @@ class SettingsActivity : BaseActivity() {
         line("Start from", BOOT.firstOrNull { it.first == image.boot }?.second ?: image.boot) {
             choose("Start from", BOOT.map { it.second }, BOOT.indexOfFirst { it.first == image.boot }) { change { image.boot = BOOT[it].first } }
         }
-        line("CD drive", image.cd.ifEmpty { "Empty" }) { chooseMedium("cd", image.cd) { hardware { image.cd = it } } }
-        line("Floppy drive A:", image.floppy.ifEmpty { "Empty" }) { chooseMedium("floppy", image.floppy) { hardware { image.floppy = it } } }
-        if (image.usb != "none") line("USB stick", image.stick.ifEmpty { "None" }) { chooseMedium("usb", image.stick) { hardware { image.stick = it } } }
+        line("CD drive", image.cd.ifEmpty { "Empty" }) { chooseMedium("cd", image) { hardware { image.cd = it } } }
+        line("Floppy drive A:", image.floppy.ifEmpty { "Empty" }) { chooseMedium("floppy", image) { hardware { image.floppy = it } } }
+        if (image.usb != "none") line("USB stick", image.stick.ifEmpty { "None" }) { chooseMedium("usb", image) { hardware { image.stick = it } } }
         val others = library.list().filter { it.folder != image.folder }
         line("Second hard disk", library.find(image.second)?.name ?: "None") {
             choose("Second hard disk", listOf("None") + others.map { it.name }, others.indexOfFirst { it.folder.name == image.second } + 1) { n -> hardware { image.second = if (n == 0) "" else others[n - 1].folder.name } }

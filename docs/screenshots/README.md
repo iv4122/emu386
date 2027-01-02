@@ -34,6 +34,9 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `app-usb-stick.png` | M9: a CD, a floppy or a USB stick can be put in while the PC runs | phone |
 | `app-settings-microphone.png` | M17: settings of a PC, with the microphone | phone |
 | `phone-m17-sound-recorder.png` | M17: Sound Recorder in Windows XP records a tone | phone * |
+| `app-settings-camera.png` | M18: settings of a PC for Windows XP, with the camera | phone |
+| `phone-m18-camera.png` | M18: the USB camera in Windows XP. This is the app's test picture, not the phone's camera | phone |
+| `phone-m18-movie-maker.png` | M18: Windows Movie Maker gets 30 pictures a second from it, in 640x480 | phone * |
 | `app-settings-usb.png` | M9: settings of a PC, with USB and touch | phone |
 | `phone-m11-linux-acpi.png` | M11: Linux on the second kind of PC, with a Pentium III and ACPI | phone * |
 | `phone-m12-windows2000.png` | M12: Windows 2000 in the app | phone |

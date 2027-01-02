@@ -10,6 +10,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 import org.json.JSONArray
@@ -42,7 +43,7 @@ class TestReceiver : BroadcastReceiver() {
             "reset" -> library.reset(image())
             "set" -> image().run {
                 val value = i.getStringExtra("value")!!
-                when (name) { "second" -> second = value; "cd" -> cd = value; "floppy" -> floppy = value; "video" -> video = value; "sound" -> sound = value; "network" -> network = value; "usb" -> usb = value; "stick" -> stick = value; "touch" -> touch = value; else -> throw IllegalArgumentException("unknown setting $name") }
+                when (name) { "second" -> second = value; "cd" -> cd = value; "floppy" -> floppy = value; "video" -> video = value; "sound" -> sound = value; "network" -> network = value; "usb" -> usb = value; "stick" -> stick = value; "touch" -> touch = value; "camera" -> camera = value; else -> throw IllegalArgumentException("unknown setting $name") }
                 save()
             }
             "delete" -> library.delete(image())
@@ -52,6 +53,7 @@ class TestReceiver : BroadcastReceiver() {
             "fingers" -> fingers(context, i)
             "power" -> Native.powerButton()
             "microphone" -> { Native.microphoneTone(i.getIntExtra("hertz", 700)); Native.microphone(i.getBooleanExtra("on", true)) }  // always a tone: no test hears the room
+            "camera" -> { film(i.getIntExtra("speed", 30)); onMain { Session.camera(if (i.getBooleanExtra("on", true)) "back" else "off") } }
             "text" -> return Native.screenText() ?: "(graphics)"
             "running" -> return Session.running ?: "nothing"
             "status" -> return Native.status() ?: "(not running)"
@@ -59,6 +61,31 @@ class TestReceiver : BroadcastReceiver() {
             else -> throw IllegalArgumentException("unknown command $command")
         }
         return null
+    }
+
+    /** A picture like that of a phone's camera, 1280x960, with a light square that moves. No test uses the camera itself. 0: the real one from now on. */
+    private fun film(speed: Int) {
+        PhoneCamera.replaced = speed > 0
+        filming?.interrupt()
+        filming = if (speed == 0) null else thread {
+            val w = 1280; val h = 960; val side = 160
+            val line = ByteArray(w) { x -> (40 + x * 160 / w).toByte() }
+            val y = ByteBuffer.allocateDirect(w * h).apply { repeat(h) { put(line) } }
+            val u = ByteBuffer.allocateDirect(w * h / 2).apply { for (b in 0 until h / 2) for (x in 0 until w / 2) { put((60 + x / 5).toByte()); put((60 + b / 4).toByte()) } }
+            val v = u.duplicate().apply { position(1) }.slice()
+            val light = ByteArray(side) { 250.toByte() }
+            var at = 0
+            var next = SystemClock.uptimeMillis()
+            try {
+                while (true) {
+                    for (row in 400 until 400 + side) { y.position(row * w); y.put(line); y.position(row * w + at); y.put(light) }
+                    Native.cameraPicture(y, u, v, w, w, 2, w, h, 0)
+                    at = (at + 16) % (w - side)
+                    next += 1000 / speed
+                    Thread.sleep(maxOf(0, next - SystemClock.uptimeMillis()))
+                }
+            } catch (e: InterruptedException) {}
+        }
     }
 
     private fun onMain(action: () -> Unit) {
@@ -89,4 +116,6 @@ class TestReceiver : BroadcastReceiver() {
         send(MotionEvent.ACTION_UP, 1)
         Thread.sleep(200)
     }
+
+    private companion object { var filming: Thread? = null }
 }

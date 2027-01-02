@@ -195,7 +195,11 @@ struct Guest {
         const uint8_t flags = p[13];
         const uint32_t sequence = get32(&p[4]), ack = get32(&p[8]);
         const size_t head = (p[12] >> 4) * 4u;
-        if (flags & RST) { c.reset = !(c.ended && c.closed); return; }  // after the end it has no meaning
+        if (flags & RST) {  // after the end it has no meaning. If only the confirmation of our end was lost, the router has forgotten all by now
+            if (c.ended && c.finish && c.out.empty()) c.closed = true;
+            c.reset = !(c.ended && c.closed);
+            return;
+        }
         if (flags & SYN) {
             if (ack != c.start + 1) { bad++; return; }
             if (!c.open) { c.expected = sequence + 1; c.acked = c.next = ack; c.open = true; }
@@ -254,10 +258,14 @@ struct Guest {
         for (auto& w : work) w();
     }
     bool until(const std::function<bool()>& done, int steps = 60000) {
-        for (int n = 0; n < steps; n++) {
+        // The guest's time runs faster than the real one. Not so much while nothing comes: on a busy computer the servers take a while
+        size_t seen = frames;
+        for (int n = 0, quiet = 0; n < steps; n++) {
             if (done()) return true;
             step();
-            if (n % 4 == 0) std::this_thread::sleep_for(std::chrono::microseconds(100));
+            quiet = frames == seen ? quiet + 1 : 0;
+            seen = frames;
+            if (quiet > 100 || n % 4 == 0) std::this_thread::sleep_for(std::chrono::microseconds(quiet > 100 ? 250 : 100));
         }
         return done();
     }
@@ -448,7 +456,7 @@ int main() {
     g.until([&] { return false; }, 2000);
     g.full = false;
     g.until([&] { return k->reset || k->ended; });
-    check(!k->reset && same(k->in, 300000), "TCP: the card was full for two seconds");
+    check(!k->reset && same(k->in, 300000), "TCP: the card was full for two seconds, " + std::to_string(k->in.size()) + " bytes" + (k->reset ? ", reset" : "") + (k->ended ? "" : ", not ended"));
     k->finish = true;
     g.until([&] { return k->closed; });
     g.connections.clear();

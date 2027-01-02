@@ -1,7 +1,8 @@
 // Plays a guest against the USB controller: it builds the lists of packets in memory as a driver does, looks for the devices,
-// reads the tablet and the keyboard, and reads and writes the stick, with all the mistakes a guest can make.
+// reads the tablet and the keyboard, reads and writes the stick, and films with the camera, with all the mistakes a guest can make.
 // test_usb [RANDOM_PACKETS]
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +12,7 @@
 
 #include "machine/library.h"
 #include "machine/machine.h"
+#include "util/picture.h"
 #include "util/png.h"
 
 using namespace emu;
@@ -221,6 +223,33 @@ struct Driver {
         control(0, 0, 5, uint16_t(address), 0, 0, nullptr, 64);
         stick = address;
         control(stick, 0, 9, 1, 0, 0, nullptr, 64);
+    }
+    // --- camera: one packet each millisecond, outside of the queues, as drivers do. The result is what came, packet by packet
+    std::vector<Bytes> film(int address, int ms, int size = 1023) {
+        std::vector<Bytes> all;
+        constexpr uint32_t kSteady = 1u << 25, kFilm = 0x104000, kPart = 32;
+        while (ms > 0) {
+            const uint32_t from = get(6) + 2;
+            const uint32_t count = std::min(uint32_t(ms), kPart);
+            for (uint32_t n = 0; n < count; n++) {
+                const uint32_t at = kFilm + n * 16;
+                put32(at, kQueue | 2);
+                put32(at + 4, kActive | kSteady | 0x7FF);
+                put32(at + 8, uint32_t(size - 1) << 21 | 1u << 15 | uint32_t(address) << 8 | IN);
+                put32(at + 12, kData + n * 2048);
+                put32(kList + 4 * (from + n & 1023), at);
+            }
+            wait(int(count) + 3);
+            for (uint32_t n = 0; n < count; n++) {
+                const uint32_t s = get32(kFilm + n * 16 + 4);
+                Bytes b(size_t(s & (kActive | kTimeout) ? 0 : length(s)));
+                m.dma_read(kData + n * 2048, b.data(), b.size());
+                all.push_back(s & kActive ? Bytes{0xEE} : b);
+                put32(kList + 4 * (from + n & 1023), kQueue | 2);
+            }
+            ms -= int(count);
+        }
+        return all;
     }
     Bytes report(int address, int size, int ms = 20) {  // empty: nothing new
         if (run(address, 1, {{IN, size, kData}}, ms) != 1) return {};
@@ -438,6 +467,282 @@ void stick() {
     check(r.code == 0 && r.data.size() == 4 && r.data[2] == 0x80, "stick: says that it is protected");
 }
 
+// A JPEG decoder for what the camera can send, straight from the standard. It trusts only the file, not the tables of the encoder.
+bool decode_jpeg(const Bytes& f, Picture& p) {
+    static constexpr int kOrder[64] = {0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+                                       35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
+    int steps[4][64] = {};
+    struct Table { int count[17] = {}; Bytes meaning; } tables[32];
+    size_t at = 2;
+    if (f.size() < 4 || f[0] != 0xFF || f[1] != 0xD8 || f[f.size() - 2] != 0xFF || f.back() != 0xD9) return false;
+    for (;;) {
+        if (at + 4 > f.size() || f[at] != 0xFF) return false;
+        const int mark = f[at + 1];
+        const size_t size = size_t(f[at + 2] << 8 | f[at + 3]), end = at + 2 + size;
+        const uint8_t* d = &f[at + 4];
+        if (end > f.size()) return false;
+        if (mark == 0xDB) for (int n = 0; n < 64; n++) steps[d[0] & 3][kOrder[n]] = d[1 + n];
+        if (mark == 0xC4) {
+            Table& t = tables[d[0] & 31];
+            for (int n = 1; n <= 16; n++) t.count[n] = d[n];
+            t.meaning.assign(d + 17, &f[end]);
+        }
+        if (mark == 0xC0) {
+            if (d[0] != 8 || d[5] != 3 || d[7] != 0x21 || d[10] != 0x11 || d[13] != 0x11) return false;
+            p.height = d[1] << 8 | d[2]; p.width = d[3] << 8 | d[4];
+        }
+        at = end;
+        if (mark == 0xDA) break;
+    }
+    p.data.assign(size_t(p.width * p.height * 2), 0);
+    size_t bit = 0;
+    Bytes s;
+    for (; at + 2 < f.size(); at++) { s.push_back(f[at]); if (f[at] == 0xFF) { if (f[at + 1]) return false; at++; } }
+    const auto next = [&] { const int v = bit / 8 < s.size() ? s[bit / 8] >> (7 - bit % 8) & 1 : 0; bit++; return v; };
+    const auto symbol = [&](const Table& t) {
+        int code = 0, first = 0, index = 0;
+        for (int length = 1; length <= 16; length++) {
+            code = code << 1 | next(); first <<= 1;
+            if (code - first < t.count[length]) return int(t.meaning[size_t(index + code - first)]);
+            index += t.count[length]; first += t.count[length];
+        }
+        return -1;
+    };
+    const auto number = [&](int length) { int v = 0; for (int n = 0; n < length; n++) v = v << 1 | next(); return length && v < 1 << (length - 1) ? v - (1 << length) + 1 : v; };
+    int before[3] = {};
+    double wave[8][8];
+    for (int x = 0; x < 8; x++) for (int u = 0; u < 8; u++) wave[x][u] = std::cos((2 * x + 1) * u * 3.14159265358979 / 16) * (u ? 0.5 : std::sqrt(0.125));
+    for (int my = 0; my < p.height; my += 8)
+        for (int mx = 0; mx < p.width; mx += 16)
+            for (int part = 0; part < 4; part++) {  // Y Y U V
+                const int c = part < 2 ? 0 : part - 1, t = c ? 1 : 0;
+                double v[64] = {};
+                const int size = symbol(tables[t]);
+                if (size < 0) return false;
+                v[0] = (before[c] += number(size)) * steps[t][0];
+                for (int n = 1; n < 64; n++) {
+                    const int k = symbol(tables[16 + t]);
+                    if (k < 0) return false;
+                    if (!k) break;
+                    n += k >> 4;
+                    if (n > 63) return false;
+                    if (k & 15) v[kOrder[n]] = number(k & 15) * steps[t][kOrder[n]];
+                }
+                double half[64] = {};
+                for (int j = 0; j < 8; j++) for (int i = 0; i < 8; i++) for (int x = 0; x < 8; x++) half[8 * j + x] += v[8 * j + i] * wave[x][i];
+                for (int y = 0; y < 8; y++)
+                    for (int x = 0; x < 8; x++) {
+                        double sum = 0;
+                        for (int j = 0; j < 8; j++) sum += half[8 * j + x] * wave[y][j];
+                        const int column = part < 2 ? mx + 8 * part + x : mx + 2 * x + c - 1;
+                        p.data[size_t((my + y) * p.width + column) * 2 + (part < 2 ? 0 : 1)] = uint8_t(std::clamp(c ? 128 + sum * 224 / 255 : 16 + (sum + 128) * 219 / 255, 0.0, 255.0) + 0.5);
+                    }
+            }
+    return (bit + 7) / 8 == s.size();
+}
+double difference(const Picture& a, const Picture& b) {  // on average, for each value
+    if (a.width != b.width || a.height != b.height || a.data.size() != b.data.size()) return 999;
+    double sum = 0;
+    for (size_t n = 0; n < a.data.size(); n++) sum += std::abs(a.data[n] - b.data[n]);
+    return sum / double(a.data.size());
+}
+// Puts the parts together. The bit that changes with each picture and the mark at its end must be right.
+std::vector<Bytes> pictures(const std::vector<Bytes>& packets, bool& fine) {
+    std::vector<Bytes> all;
+    Bytes now;
+    int odd = -1;
+    for (const Bytes& p : packets) {
+        if (p.empty()) continue;
+        if (p.size() < 3 || p[0] != 2 || (p[1] & ~3) != 0x80) { fine = false; continue; }
+        if (now.empty() && odd >= 0) fine &= odd != (p[1] & 1);
+        if (!now.empty()) fine &= odd == (p[1] & 1);
+        odd = p[1] & 1;
+        now.insert(now.end(), p.begin() + 2, p.end());
+        if (p[1] & 2) { all.push_back(now); now.clear(); }
+    }
+    return all;
+}
+
+void camera() {
+    // The pictures themselves
+    for (const int quality : {30, 60, 95}) {
+        const Picture p = test_picture(320, 240, 5);
+        Picture q;
+        const Bytes f = encode_jpeg(p, quality);
+        const bool ok = decode_jpeg(f, q);
+        const double d = ok ? difference(p, q) : 999;
+        char text[100];
+        std::snprintf(text, sizeof text, "camera: JPEG with quality %d, %zu bytes, %.2f away", quality, f.size(), d);
+        check(d < 40.0 / quality, text);
+    }
+    {
+        Picture p{64, 48, Bytes(64 * 48 * 2)}, q;  // noise uses all the codes
+        std::mt19937 random(4);
+        for (uint8_t& b : p.data) b = uint8_t(16 + random() % 220);
+        check(decode_jpeg(encode_jpeg(p, 100), q) && difference(p, q) < 1.2, "camera: JPEG of noise");
+    }
+    {
+        // 8 x 6 pixels, each one different. After turning, every one must be where it belongs
+        Bytes y(8 * 6), uv(8 * 3);
+        for (size_t n = 0; n < y.size(); n++) y[n] = uint8_t(n * 5);
+        for (size_t n = 0; n < uv.size(); n += 2) { uv[n] = uint8_t(n * 4); uv[n + 1] = uint8_t(255 - n * 4); }
+        const Planes from{8, 6, y.data(), uv.data(), uv.data() + 1, 8, 8, 2};
+        bool ok = true;
+        for (int turn : {0, 90, 180, 270}) {
+            const int w = turn % 180 ? 6 : 8, h = turn % 180 ? 8 : 6;
+            const Picture p = fit(from, turn, w, h);
+            for (int row = 0; row < h; row++)
+                for (int x = 0; x < w; x++) {
+                    // Clockwise by 90 degrees: the lower left corner comes to the upper left
+                    const int fx = turn == 0 ? x : turn == 90 ? row : turn == 180 ? 7 - x : 7 - row, fy = turn == 0 ? row : turn == 90 ? 5 - x : turn == 180 ? 5 - row : x;
+                    const int bright = y[size_t(fy * 8 + fx)], color = uv[size_t(fy / 2 * 8 + fx / 2 * 2 + (x & 1))];
+                    const uint8_t* got = &p.data[size_t(row * w + x) * 2];
+                    ok &= std::abs(got[0] - (16 + bright * 219 / 255.0)) <= 0.51 && std::abs(got[1] - (128 + (color - 128) * 224 / 255.0)) <= 0.51;
+                }
+        }
+        check(ok, "camera: turned by 0, 90, 180 and 270 degrees");
+        const Picture wide = fit(from, 0, 4, 2);  // 4:2 from the middle 8 x 4, each one from 2 x 2 pixels
+        check(std::abs(wide.data[0] - (16 + (y[8] + y[9] + y[16] + y[17]) / 4.0 * 219 / 255)) <= 1 && wide.data.size() == 16, "camera: takes the middle, and the average of several pixels");
+    }
+
+    auto m = pc(nullptr);
+    Driver d(*m);
+    m->usb->camera_source = [](const UsbCamera::Wish& w, Bytes& data) { data = UsbCamera::encode(w, test_picture(w.width, w.height, w.number)); return true; };
+    m->usb->plug_camera();
+    d.wait(1);
+    d.wake_up(1);
+    d.control(0, 0, 5, 4, 0, 0, nullptr, 64);
+    Bytes b = d.describe(4, 1);
+    check(b.size() == 18 && b[4] == 0xEF && b[5] == 2 && b[6] == 1, "camera: description " + hex(b));
+    b.resize(1024);
+    int n = d.control(4, 0x80, 6, 0x200, 0, 1024, b.data(), 64);
+    b.resize(size_t(std::max(n, 0)));
+    check(n > 200 && n == (b[2] | b[3] << 8) && b[4] == 2, "camera: configuration of " + std::to_string(n) + " bytes");
+    int settings = 0, control = 0, stream = 0, formats = 0, frames = 0, left = 0;
+    size_t at = 0;
+    bool ok = true;
+    for (; at + 1 < b.size() && b[at] >= 2; at += b[at]) {
+        const uint8_t *p = &b[at], kind = p[1], sub = p[2];
+        if (kind == 4) { settings += p[2] == 1; left = p[2]; }
+        if (kind == 0x24 && left == 0) { if (sub == 1) ok &= (p[5] | p[6] << 8) >= 30; control += p[0]; ok &= sub != 1 || (p[3] == 0 && p[4] == 1); }
+        if (kind == 0x24 && left == 1) {
+            stream += p[0];
+            if (sub == 4 || sub == 6) { formats++; ok &= p[3] == formats && frames == 0; frames = p[4]; }
+            if (sub == 5 || sub == 7) { frames--; ok &= p[0] == 26 + 4 * p[25]; }
+        }
+        if (kind == 0x24 && left == 1 && sub == 13) ok &= frames == 0;
+    }
+    const auto total = [&](size_t from) { return b[from] | b[from + 1] << 8; };
+    size_t header = 0, input = 0;
+    for (size_t k = 0; k < b.size(); k += b[k]) if (b[k + 1] == 0x24 && b[k + 2] == 1) { if (!header) header = k; else input = k; }
+    check(ok && at == b.size() && settings == 5 && formats == 2 && total(header + 5) == control && total(input + 4) == stream, "camera: all its parts have the lengths it says");
+    check(d.control(4, 1, 0x0B, 1, 1, 0, nullptr, 64) == -1, "camera: no pictures before it is configured");
+    d.control(4, 0, 9, 1, 0, 0, nullptr, 64);
+    check(d.film(4, 3) == std::vector<Bytes>(3), "camera: off at first");
+
+    // Agree on a picture, as the PC does
+    const auto ask = [&](uint8_t request, int what, Bytes data) { const int k = d.control(4, request & 0x80 ? 0xA1 : 0x21, request, uint16_t(what << 8), 1, 26, data.data(), 64); data.resize(size_t(std::max(k, 0))); return data; };
+    const auto number = [](const Bytes& p, size_t from) { return p.size() < from + 4 ? 0u : uint32_t(p[from] | p[from + 1] << 8 | p[from + 2] << 16) | uint32_t(p[from + 3]) << 24; };
+    const auto agree = [&](uint8_t format, uint8_t frame, uint32_t interval) {
+        Bytes p(26);
+        p[0] = 1; p[2] = format; p[3] = frame;
+        for (size_t k = 0; k < 4; k++) p[4 + k] = uint8_t(interval >> 8 * k);
+        ask(1, 1, p);
+        p = ask(0x81, 1, Bytes(26));
+        ask(1, 2, p);
+        return ask(0x81, 2, Bytes(26)) == p && d.control(4, 1, 0x0B, 4, 1, 0, nullptr, 64) == 0 ? p : Bytes();
+    };
+    Bytes p = ask(0x87, 1, Bytes(26));
+    check(p.size() == 26 && p[2] == 1 && p[3] == 1 && number(p, 4) == 666666 && number(p, 18) == 320 * 240 * 2 && number(p, 22) == 1023, "camera: what it proposes " + hex(p));
+    check(ask(0x85, 1, Bytes(26)) == Bytes({26, 0}) && ask(0x86, 1, Bytes(26)) == Bytes({3}), "camera: length and abilities");
+    p = agree(9, 77, 1);
+    check(p.size() == 26 && p[2] == 2 && p[3] == 1 && number(p, 4) == 2000000, "camera: makes something possible of a wrong wish");
+    check(d.control(4, 0x21, 1, 0x100, 1, 4, p.data(), 64) == -1 && d.control(4, 0xA1, 0x81, 0x300, 1, 26, nullptr, 64) == -1 && d.control(4, 0xA1, 0x81, 0x200, 0, 4, nullptr, 64) == -1, "camera: refuses what it does not have");
+    uint8_t setting = 9;
+    check(d.control(4, 0x81, 0x0A, 0, 1, 1, &setting, 64) == 1 && setting == 4 && d.control(4, 0x81, 0x0A, 0, 0, 1, &setting, 64) == 1 && setting == 0, "camera: tells how large its packets are");
+    check(d.control(4, 1, 0x0B, 5, 1, 0, nullptr, 64) == -1 && d.control(4, 1, 0x0B, 1, 0, 0, nullptr, 64) == -1, "camera: no sixth setting, and none for the other interface");
+
+    struct { uint8_t format, frame; int width, height, speed, ms; double away; } films[] = {
+        {1, 1, 320, 240, 30, 1000, 1}, {1, 2, 640, 480, 15, 500, 1}, {1, 3, 160, 120, 10, 500, 1.5}, {2, 1, 320, 240, 5, 1000, 0}, {2, 2, 160, 120, 15, 500, 0}, {2, 3, 176, 144, 15, 500, 0}, {2, 4, 640, 480, 1, 1700, 0}};
+    for (const auto& f : films) {
+        p = agree(f.format, f.frame, 10000000u / uint32_t(f.speed));
+        const uint32_t first = m->usb->camera()->pictures();
+        bool fine = p.size() == 26;
+        const uint64_t from = m->clock.now();
+        const auto all = pictures(d.film(4, f.ms), fine);
+        const double ms = double(m->clock.now() - from) / 1e6;
+        double away = 0;
+        for (size_t k = 0; k < all.size(); k++) {
+            Picture got{f.width, f.height, all[k]};
+            if (f.format == 1) fine &= decode_jpeg(all[k], got);
+            away = std::max(away, difference(got, test_picture(f.width, f.height, first + uint32_t(k))));
+        }
+        // The last one may be on its way
+        const double want = f.speed * ms / 1000;
+        check(fine && away <= f.away && !all.empty() && double(all.size()) >= want - 1.1 && double(all.size()) <= want + 1, "camera: " + std::string(f.format == 1 ? "JPEG " : "YUY2 ") + std::to_string(f.width) + "x" + std::to_string(f.height) + ", " + std::to_string(all.size()) + " pictures in " + std::to_string(int(ms)) + " ms");
+    }
+    d.control(4, 1, 0x0B, 1, 1, 0, nullptr, 64);
+    bool fine = true;
+    const auto slow = d.film(4, 100, 256);
+    check(pictures(slow, fine).empty() && fine && std::count_if(slow.begin(), slow.end(), [](const Bytes& b) { return b.size() == 256; }) >= 99, "camera: small packets");
+    d.control(4, 1, 0x0B, 0, 1, 0, nullptr, 64);
+    check(d.film(4, 3) == std::vector<Bytes>(3) && !m->usb->camera()->streaming(), "camera: off again");
+
+    // No picture for a while: the PC gets empty packets, and then the next one
+    bool ready = false;
+    int asked = 0;
+    m->usb->camera_source = [&](const UsbCamera::Wish& w, Bytes& data) { asked++; if (ready) data = UsbCamera::encode(w, test_picture(w.width, w.height, 1)); return ready; };
+    d.film(4, 5);
+    check(!asked, "camera: nobody asks the phone while the PC wants no pictures");
+    agree(1, 1, 0);
+    check(d.film(4, 5) == std::vector<Bytes>(5) && asked, "camera: no picture yet");
+    ready = true;
+    check(pictures(d.film(4, 20), fine).size() == 1 && fine, "camera: then the next one");
+    m->usb->camera_source = nullptr;
+    d.wait(70);
+    const auto grey = pictures(d.film(4, 30), fine);
+    Picture got;
+    check(fine && grey.size() == 1 && decode_jpeg(grey[0], got) && difference(got, {320, 240, Bytes(320 * 240 * 2, 128)}) < 1, "camera: grey without a source");
+
+    // In the middle of a picture
+    const auto source = [](const UsbCamera::Wish& w, Bytes& data) { data = UsbCamera::encode(w, test_picture(w.width, w.height, w.number)); return true; };
+    m->usb->camera_source = source;
+    agree(2, 1, 0);
+    d.film(4, 77);
+    const std::string file = folder + "/camera.state";
+    check(m->save_state(file, "", error), "camera: state saved " + error);
+    const uint64_t print = m->fingerprint();
+    d.wait(1);  // as Driver does
+    const auto rest = d.film(4, 300);
+    m = pc(nullptr);
+    m->usb->camera_source = source;
+    check(m->load_state(file, error) && m->fingerprint() == print && m->usb->camera() && m->usb->camera()->streaming(), "camera: the same after loading " + error);
+    Driver e(*m, false);
+    fine = true;
+    check(e.film(4, 300) == rest && pictures(rest, fine).size() == 2, "camera: goes on in the middle of a picture");
+    m = pc(stick_image("camera.img"));
+    check(!m->load_state(file, error), "camera: not with a stick in its place: " + error);
+
+    // Anything can come from a guest
+    m = pc(nullptr);
+    m->usb->camera_source = source;
+    m->usb->plug_camera();
+    Driver r(*m);
+    std::mt19937 random(9);
+    const auto pick = [&](std::initializer_list<int> l) { return *(l.begin() + random() % l.size()); };
+    for (int k = 0; k < 1500; k++) {
+        if (k % 100 == 0) { r.wake_up(1); r.control(0, 0, 5, 4, 0, 0, nullptr, 64); r.control(4, 0, 9, 1, 0, 0, nullptr, 64); }
+        Bytes data(64);
+        for (uint8_t& c : data) c = uint8_t(random() % 3 ? random() % 8 : random());
+        r.control(4, uint8_t(pick({0x21, 0x21, 0xA1, 0x01, 0x81, 0x80, 0x00, int(random() & 255)})), uint8_t(pick({1, 1, 0x0B, 0x0A, 6, 0x81, 0x87, int(random() & 255)})),
+                  uint16_t(pick({0x100, 0x200, 0, 1, 2, 3, 4, int(random() & 0xFFFF)})), uint16_t(pick({0, 1, 1, 1, 0x81, int(random() & 0xFFFF)})), uint16_t(pick({0, 1, 8, 26, 26, 26, 34, 64})), data.data(), 64);
+        if (k % 5 == 0) r.film(4, 2, pick({1, 2, 3, 64, 1023, 1280}));
+    }
+    r.wake_up(1); r.control(0, 0, 5, 4, 0, 0, nullptr, 64); r.control(4, 0, 9, 1, 0, 0, nullptr, 64); r.control(4, 1, 0x0B, 4, 1, 0, nullptr, 64);
+    fine = true;
+    check(pictures(r.film(4, 100), fine).size() == 2 && fine, "camera: still works after 1500 random requests");
+}
+
 // Interrupts, and the order of the work
 void lists() {
     auto m = pc(stick_image("lists.img"));
@@ -592,6 +897,7 @@ int main(int argc, char** argv) {
     tablet();
     keyboard();
     stick();
+    camera();
     lists();
     states();
     nonsense(argc > 1 ? std::atoi(argv[1]) : 20000);

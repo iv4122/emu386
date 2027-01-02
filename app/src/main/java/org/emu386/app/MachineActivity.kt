@@ -51,6 +51,7 @@ class MachineActivity : BaseActivity() {
     private var leaving = false
     private var lastStatus = 0L
     private var looks = 0
+    private val camera by lazy { PhoneCamera(this) }
     @Volatile private var drawn = 0L
     /** Android can still call an old screen when the next PC is already running. */
     private val mine get() = Session.image === image
@@ -66,7 +67,7 @@ class MachineActivity : BaseActivity() {
         intent.removeExtra(FRESH)  // not again if Android recreates this screen
         val running = Session.image
         if (running?.folder == image.folder && !fresh) { image = running; ready = true; cover.visibility = View.GONE }
-        else begin(resume = image.state.exists() && !fresh)
+        else begin(fresh)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -163,25 +164,31 @@ class MachineActivity : BaseActivity() {
 
     // --- running
 
-    private fun begin(resume: Boolean) {
+    private fun begin(fresh: Boolean) {
         ready = false
-        cover.text = if (resume) "Continuing…" else "Starting…"
+        cover.text = if (!fresh && image.state.exists()) "Continuing…" else "Starting…"
         cover.visibility = View.VISIBLE
-        Session.start(this, library, image, resume) { error ->
+        Session.start(this, library, image, fresh) { resumed, error ->
             when {
                 isDestroyed -> {}
                 error == null -> {
                     ready = mine
                     cover.visibility = View.GONE
                     if (!visible) Session.suspend()
-                    else if (ready && image.microphone) askForMicrophone { allowed -> if (!allowed && mine) Session.microphone(false) }
+                    else if (ready) permissions()
                     screen.requestRender()
                 }
-                resume -> dialog("The paused session can't be continued", "Reason: $error.\n\nYou can start the PC again. Its disk is as it was last written, like after a power cut.")
-                    .setPositiveButton("Start again") { _, _ -> begin(false) }.setNegativeButton("Back") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
+                resumed -> dialog("The paused session can't be continued", "Reason: $error.\n\nYou can start the PC again. Its disk is as it was last written, like after a power cut.")
+                    .setPositiveButton("Start again") { _, _ -> begin(true) }.setNegativeButton("Back") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
                 else -> dialog("${image.name} can't start", error).setPositiveButton("OK") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
             }
         }
+    }
+
+    /** The settings may come from a time when Android still allowed these. One question after the other. */
+    private fun permissions() {
+        val next = { if (image.camera != "off") askForCamera { allowed -> if (!allowed && mine) Session.camera("off") } }
+        if (image.microphone) askForMicrophone { allowed -> if (!allowed && mine) Session.microphone(false); next() } else next()
     }
 
     private val everyFrame = object : Choreographer.FrameCallback {
@@ -189,6 +196,7 @@ class MachineActivity : BaseActivity() {
             if (!visible) return
             if (ready) {
                 if (Native.newestPicture() != drawn) screen.requestRender()
+                camera.look(if (mine) image.camera else "off")
                 if (now - lastStatus > 500_000_000) { lastStatus = now; look() }
             }
             Choreographer.getInstance().postFrameCallback(this)
@@ -219,6 +227,7 @@ class MachineActivity : BaseActivity() {
         super.onStop()
         visible = false
         if (!::screen.isInitialized) return
+        camera.close()
         screen.onPause()
         if (!mine) return
         keyboard.releaseAll()
@@ -248,8 +257,8 @@ class MachineActivity : BaseActivity() {
         if (!ready) return
         val drives = listOf(Triple("cd", "CD", image.cd), Triple("floppy", "Floppy A", image.floppy), Triple("usb", "USB stick", image.stick)).filter { it.first != "usb" || image.usb != "none" }
         dialog("Insert or remove").setItems(drives.map { (drive, title, name) -> "$title: ${name.ifEmpty { if (drive == "usb") "none" else "empty" }}" }.toTypedArray()) { _, n ->
-            val (drive, _, current) = drives[n]
-            chooseMedium(drive, current) { name ->
+            val drive = drives[n].first
+            chooseMedium(drive, image) { name ->
                 Session.insert(library, drive, name) { error -> if (error != null) problem("$name can't be inserted", error) }
             }
         }.show()
@@ -263,6 +272,7 @@ class MachineActivity : BaseActivity() {
             item("Special keys…") { choose("Special keys", SPECIAL.map { it.first }, -1) { Session.combination(*SPECIAL[it].second) } }
             if (image.usb != "none") item(if (image.touch == "direct") "Use the screen as a touchpad" else "Pointer goes to the finger") { switchTouch() }
             if (image.sound != "none") item(if (image.microphone) "Microphone: switch off" else "Microphone: switch on") { switchMicrophone() }
+            if (image.usb != "none" && image.profile == "nt") item("Camera…") { switchCamera() }
             item("Pause and close") { goBack() }
             if (image.profile == "nt") item("Power button: shut down") { Native.powerButton() }
             item("Reset…") { confirm("Reset the PC?", "Like the reset button: unsaved work in the PC is lost.", "Reset") { Native.reset() } }
@@ -284,6 +294,12 @@ class MachineActivity : BaseActivity() {
             Session.microphone(true)
             Toast.makeText(this, "The PC can record now. The microphone is only open while it does.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun switchCamera() = chooseCamera(image) { side ->
+        if (!ready || !mine || side == image.camera) return@chooseCamera
+        if (image.camera == "off") Toast.makeText(this, "The PC has a USB camera now. The first time, Windows XP needs a few minutes to install it. The phone's camera is only open while a program in the PC uses it.", Toast.LENGTH_LONG).show()
+        Session.camera(side)
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {

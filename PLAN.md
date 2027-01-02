@@ -14,7 +14,7 @@
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) and M11 (Pentium III, ACPI, faster JIT) too. M12 (Windows 2000) as well, and M13 (Windows XP) on 2027-01-02. M10 (real USB devices) is optional and waits. M17 (microphone) works too; only the test with a real voice is missing. Next is M18 (camera). Version 19, 2027-01-02. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) and M11 (Pentium III, ACPI, faster JIT) too. M12 (Windows 2000) as well, and M13 (Windows XP) on 2027-01-02. M10 (real USB devices) is optional and waits. M17 (microphone) and M18 (camera in Windows XP) work too; only the tests with a real voice and a real picture are missing. Next is M14 (Voodoo 2). Version 20, 2027-01-02. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -484,6 +484,19 @@ Passed on 2027-01-02. Windows XP Professional SP3 installs from its CD on the PC
 | Off unless switched on | Setting for each PC, off at first and after an import. Without Android's permission it stays off, and the app says so |
 | Silent as soon as the app is not visible | The PC stops then, and it stops listening a second after each recording (seen with the app's own tone). That the phone's microphone really closes, Android's green dot will show in the test with a voice |
 | The images stay as they are | With the microphone off, memory and disk of all three Windows are the same as in version 0.12 to the last byte, even while they record |
+
+### M18 results
+
+**2027-01-02: Windows XP accepts the camera with its own driver and shows the app's test picture at full speed. The picture of the real camera is still to be tried by the user.**
+
+| Check | Result |
+|---|---|
+| First a trial: does XP SP3 accept a standard USB camera? | Yes, without its CD. The first time the installation takes about 50 s on the phone |
+| XP shows the picture of the front or back camera | In *My Computer* and in Movie Maker, with a test picture of the size a phone's camera gives. **The real camera is still to be tried by the user**, who also has to allow it in Android. That part of the code has never run |
+| The speed | 30 pictures a second in 320x240 and in 640x480, with 75 and 83 % of the PC's processor |
+| Off means off | Setting for each PC, off at first and after an import. Without Android's permission it stays off, and the app says so |
+| Closed as soon as the app is not visible or no program in the PC uses it | Seen with the test picture: a second later nobody wants pictures. That the phone's camera really closes, Android's green dot will show in the test with a real picture |
+| The images stay as they are | With the camera off, memory and disk of all three Windows are the same as in version 0.13 to the last byte |
 
 ## 7. Speed targets
 

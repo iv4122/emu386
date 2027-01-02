@@ -71,6 +71,11 @@ Sound Blaster 16, in a PC for Windows 2000 or XP it is an Intel AC'97.
 - **Microphone:** the PC can record with the phone's microphone, for example with *Sound Recorder* in Windows 98, 2000 and XP. It is off until you
   switch it on for this PC, in its *Settings* or in the menu while it runs, and Android asks you too. Even then the app opens it only while
   a program in the PC records, and never while the PC is not on the screen. Nothing has to be set in Windows.
+- **Camera, only in Windows XP:** the PC can have a USB camera, which shows what the camera on the back or the front of the phone sees. Choose it in the
+  *Settings* or in the menu while the PC runs (*Camera…*), and Android asks you too. The first time, Windows needs a minute or two to install its own driver.
+  Then the camera is in *My Computer* as *USB Video Device*, and programs such as *Windows Movie Maker* can use it, with up to 30 pictures a second in
+  640x480. The app opens the phone's camera only while a program in the PC wants pictures, and never while the PC is not on the screen. The PC has one
+  free USB socket: either a stick or the camera. Older Windows has no driver for such a camera.
 - **DOS:** games find the Sound Blaster at port 220h, IRQ 5, DMA 1 and 5.
 - **USB** brings the pointer that follows your finger, and a socket for a **USB stick**: a disk image (.img) that you choose in the *Settings* or
   put in while the PC runs. DOS and Linux can read and write it. **Windows 98 finds the stick, but has no driver for it on its CD.**
@@ -150,6 +155,12 @@ The user is *User*, without a password.
 ```
 wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/windows/record.sh ~/build/emu386/x64/emu386 images build/record'  # Sound Recorder in all three Windows, one minute
 tools/phone_record.sh windows-98-se windows-2000 windows-xp   # the same in the app. Nobody listens to the room, the app makes the tone itself
+```
+
+**The camera:** `--camera test`, or the command `stick camera` while the PC runs, plugs in a USB camera that shows a moving test picture. Two checks:
+```
+wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/windows/camera.sh ~/build/emu386/x64/emu386 images build/camera'   # Windows XP installs it and shows the picture
+tools/phone_camera.sh windows-xp                       # the same in the app, and the speed. The phone's own camera stays closed
 ```
 
 **Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `test` (compiler against interpreter), `push`, `run`,

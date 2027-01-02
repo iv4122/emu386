@@ -7,6 +7,7 @@
 #include "../devices/device.h"
 #include "../devices/pci.h"
 #include "../machine/clock.h"
+#include "camera.h"
 #include "hid.h"
 #include "stick.h"
 
@@ -21,8 +22,12 @@ public:
     // The second socket. What was in it is pulled out first, and the guest gets a second to notice that.
     void plug_stick(std::unique_ptr<Disk> disk);  // null: leave the socket empty
     void plug_keyboard();
+    void plug_camera();
+    void use_camera(bool on) { if (on && !plugged()) plug_camera(); else if (!on && camera()) plug_stick(nullptr); }
+    UsbCamera::Source camera_source;              // where a camera gets its pictures from. Null: they are grey
     UsbStick* stick() const { return dynamic_cast<UsbStick*>(plugged()); }
     UsbKeyboard* keyboard() const { return dynamic_cast<UsbKeyboard*>(plugged()); }
+    UsbCamera* camera() const { return dynamic_cast<UsbCamera*>(plugged()); }
     Disk* stick_disk() const { return stick() ? stick()->disk() : nullptr; }
 
     // The guest has a driver for the tablet or the keyboard and asks it for news. If not, the PS/2 devices have to do.

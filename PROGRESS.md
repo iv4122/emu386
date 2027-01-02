@@ -22,6 +22,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 15 | M12: Windows 2000 | done, **M12 passed** |
 | 16 | M13: Windows XP | done, **M13 passed** |
 | 17 | M17: the phone's microphone | done, one check left for the user: a real voice |
+| 18 | M18: the phone's camera in Windows XP | done, one check left for the user: a real picture |
 
 ---
 
@@ -750,3 +751,42 @@ The power button shuts Windows down in 1.5 s and leaves a clean disk.
 | A real voice | **Not tried yet.** I don't give myself this permission, and I don't record the room |
 
 **Looking ahead to M18:** the CD of Windows XP SP3 has Microsoft's driver for standard USB cameras (`usbvideo.sys`), and setup copies it to the disk. So the first question of M18 has a good answer.
+
+## Iteration 18 - The phone's camera in Windows XP (M18) (2027-01-02)
+
+**Done**
+- **The trial came first, as planned:** a USB camera that follows the standard for such devices was plugged into Windows XP on the PC. XP installed it with the driver from its own CD, without the CD, and
+  showed the picture in *My Computer*. So the rest was worth doing.
+- **A USB camera for the PC** (`core/usb/camera.{h,cpp}`): 320x240, 640x480 and 160x120 as JPEG with up to 30 pictures a second, and four sizes without compression for programs that want that (1 to 15 pictures
+  a second, because USB 1.1 carries only 1 MB/s).
+- **An own JPEG encoder** (`core/util/picture.{h,cpp}`), and the code that turns and cuts the phone's picture so that it is upright and has the right shape.
+- **The phone's camera** (`PhoneCamera.kt`, `host/android/phone_camera.{h,cpp}`): back or front. It is only open while a program in the PC wants pictures and the PC is on the screen. If it can't be used, the PC gets a grey picture.
+- **Off at first, for every PC,** like the microphone, and off again after an import. Android asks too. The PC has one free USB socket, so the app says if a stick is in the way.
+- **Command-line program:** `--camera test` and the command `stick camera` show a moving test picture.
+- **Tests:** 35 new checks in `test_usb`, with an independent JPEG decoder, `tests/windows/camera.sh` on the PC and `tools/phone_camera.sh` in the app.
+- App version 0.14.
+
+**Findings**
+- *The first installation takes a while.* Together with the camera, Windows installs half a dozen old drivers for television cards, one after the other. On the phone this took about 50 s. Only the first time.
+- *The thin black line under the picture* in *My Computer* comes from that window of Windows. In Movie Maker the same picture has none.
+- *A mistake from before, found by the way:* if the PC was opened again from outside while its session was just being saved, it started from the beginning instead of going on. The screen had looked for the file
+  at the moment when it was being replaced. Now this is decided when the saving is over.
+- *A mistake of mine, found while reading the code again:* if the app was left during the half second in which the phone's camera starts, the camera could have stayed open. Now it closes as soon as Android has opened it.
+- *`test_net` failed once* while three test runs and the phone tests were busy at the same time. Its clock ran 40 times faster than the real one, so that a slow computer looked like a broken connection. It now goes slower while it waits.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| The JPEG encoder, read by two other decoders (Pillow and the one in the test) | On average 0.5 to 1.5 of 255 away from the original |
+| Windows XP on the PC, `tests/windows/camera.sh` | Installs it, 303 pictures in 10 s, the right colors, the square moves, off when the window is closed |
+| Movie Maker on the PC | JPEG 640x480 and YUY2 320x240 work, and it offers the microphone too |
+| In the app, `tools/phone_camera.sh` | 320x240: **30.3 pictures a second**, processor of the PC 75 % busy. 640x480: **30.2 pictures a second**, 83 % busy |
+| Leave the app, come back | Nobody wants pictures meanwhile, then it goes on |
+| Android's permission refused; stick and camera at once | The setting goes back to off and the app says why; refused with an explanation |
+| Camera off, compared with version 0.13 after the same steps | State (34, 131 and 157 MB) and disk of all three Windows are the same, except for the 8 bytes of a random number |
+| Windows XP starts with the camera plugged in | Yes. Windows 2000 asks for a driver, which it does not have |
+| PC tests in three builds, `tools/test.sh` | 23 of 23 passed in each |
+| The app itself, `tools/phone_app.sh` | All passed |
+| The phone's own camera during all these tests | Was never opened |
+| A real picture | **Not tried yet.** I don't give myself this permission, and I take no pictures of the room. So the part that talks to Android's camera has been compiled and read, but never run |

@@ -89,6 +89,10 @@ void Runner::set_floppy(int drive, std::unique_ptr<Disk> disk) {
     });
 }
 
+void Runner::set_camera(bool on) {
+    post([on](Machine& m) { if (m.usb) m.usb->use_camera(on); });
+}
+
 void Runner::set_stick(std::unique_ptr<Disk> disk) {
     auto shared = std::make_shared<std::unique_ptr<Disk>>(std::move(disk));
     call([this, shared](Machine& m) {
@@ -205,6 +209,7 @@ void Runner::loop() {
                 status_.sectors_read = m.ide.sectors_read();
                 status_.sectors_written = m.ide.sectors_written();
                 status_.resets = m.resets();
+                status_.pictures = m.usb && m.usb->camera() ? m.usb->camera()->pictures() : 0;
             }
             if (idle) {
                 // The picture may be asked for only now, so look from time to time.

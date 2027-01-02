@@ -32,6 +32,7 @@ const char* const kUsage = R"(Usage:
 Options:
   --hdb FILE  --cd FILE  --fda FILE  --fdb FILE   more drives (original files are never changed)
   --stick FILE      a disk image in the second USB socket
+  --camera test     a USB camera in the second socket, which shows a test picture
   --boot ORDER      c = hard disk, d = CD, a = floppy, u = USB stick, for example "dc"
   --ram MB          memory
   --profile NAME    win98: Pentium, without ACPI. nt: Pentium III with ACPI, for Windows 2000 and XP
@@ -68,7 +69,7 @@ const char* const kCommands = R"(  run SECONDS            let guest time pass
   text                   print the screen
   shot FILE.png          save a picture
   fda FILE, cd FILE      change the medium ("none" = empty)
-  stick FILE             change what is in the second USB socket ("none" = empty, "keyboard" = a USB keyboard)
+  stick FILE             change what is in the second USB socket ("none" = empty, "keyboard" = a USB keyboard, "camera")
   power                  press the power button, which asks a system with ACPI to shut down
   state FILE             save the state of the machine, to go on from there later (--state)
   status                 guest time, disk activity, CPU state
@@ -306,9 +307,10 @@ bool run_command(Session& s, const std::string& line) {
     } else if (verb == "stick") {
         std::string error = "no USB";
         std::unique_ptr<Disk> d;
-        const bool ok = s.m().usb && (rest == "none" || rest == "keyboard" || (d = open_medium(rest, false, error)));
+        const bool ok = s.m().usb && (rest == "none" || rest == "keyboard" || rest == "camera" || (d = open_medium(rest, false, error)));
         result(ok, error);
         if (ok && rest == "keyboard") s.m().usb->plug_keyboard();
+        else if (ok && rest == "camera") s.m().usb->plug_camera();
         else if (ok) s.m().usb->plug_stick(std::move(d));
     } else if (verb == "power") {
         if (s.m().power) s.m().power->press_button();
@@ -490,7 +492,7 @@ int main(int argc, char** argv) {
         else if (a == "--local") config.nat.local = true;
         else if (a == "--no-internet") config.nat.closed = true;
         else if (a.rfind("--", 0) == 0) {
-            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--microphone", "--network", "--usb", "--stick", "--profile", "--date"};
+            static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--microphone", "--network", "--usb", "--stick", "--camera", "--profile", "--date"};
             bool known = false;
             for (const char* k : kKnown) known |= a == k;
             if (!known || n + 1 == args.size()) return fail("bad option " + a + ", see --help");
@@ -534,6 +536,7 @@ int main(int argc, char** argv) {
     if (!options["network"].empty() && !find_card(kNetworkCards, options["network"], config.network)) return fail("--network must be none or rtl8029");
     if (!options["usb"].empty() && !find_card(kUsbControllers, options["usb"], config.usb)) return fail("--usb must be none or uhci");
     if (config.stick && config.usb == UsbController::None) return fail("--stick needs --usb uhci");
+    if (!options["camera"].empty() && (options["camera"] != "test" || config.usb == UsbController::None || config.stick)) return fail("--camera test needs --usb uhci and no stick");
     if (!options["jit"].empty()) setenv("EMU386_JIT", options["jit"].c_str(), 1);
     if (!options["firmware"].empty()) firmware = options["firmware"];
     if (!read_file(firmware + "/" + bios_file(config.profile), config.bios) || !read_file(firmware + "/" + vga_bios_file(config.video), config.vga_bios)) return fail("no " + std::string(bios_file(config.profile)) + " and " + std::string(vga_bios_file(config.video)) + " in " + firmware);
@@ -553,6 +556,8 @@ int main(int argc, char** argv) {
 
     Session s;
     s.machine = std::make_unique<Machine>(std::move(config));
+    if (s.m().usb) s.m().usb->camera_source = [](const UsbCamera::Wish& w, std::vector<uint8_t>& data) { data = UsbCamera::encode(w, test_picture(w.width, w.height, w.number)); return true; };
+    if (!options["camera"].empty()) s.m().usb->plug_camera();
     if (!options["state"].empty() && !s.m().load_state(options["state"], error)) return fail(error);
     if (!options["wav"].empty() && !s.open_wav(options["wav"])) return fail(options["wav"] + ": " + std::strerror(errno));
     if (!options["microphone"].empty()) {

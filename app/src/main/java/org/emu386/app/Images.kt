@@ -45,6 +45,8 @@ class PcImage(val folder: File) {
     var microphone: Boolean
         get() = json.optBoolean("microphone", false)
         set(v) { json.put("microphone", v) }
+    /** What the PC's USB camera shows: "back" or "front" camera of this phone. "off": the PC has no camera. */
+    var camera by text("camera", "off")
     var ramMb: Int
         get() = json.optInt("ram_mb", 64)
         set(v) { json.put("ram_mb", v) }
@@ -195,6 +197,7 @@ class Library(context: Context) {
         image.floppy = ""
         image.stick = ""
         image.microphone = false
+        image.camera = "off"
         image.save()
         return publish(i.folder, image.name)
     }
