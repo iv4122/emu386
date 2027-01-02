@@ -1,8 +1,9 @@
-"""Is this a picture of the desktop of Windows 98 or 2000 with nothing in front of it? desktop.py PICTURE.png (no Pillow needed)
+"""Is this a picture of the desktop of Windows 98, 2000 or XP with nothing in front of it? desktop.py PICTURE.png (no Pillow needed)
 With "cpu-z" after the picture: is the window of CPU-Z in the middle of it, and nothing else?
 
 The background is plain, or dark blue with the words "Windows 98" in a corner: now and then
-Windows changes from the first to the second, as it seems by itself."""
+Windows changes from the first to the second, as it seems by itself.
+XP has a picture there, blue sky over a green hill, and is known by its blue taskbar."""
 import struct
 import sys
 import zlib
@@ -41,6 +42,25 @@ BACKGROUNDS = (85, 170, 170), (0, 128, 128), (0, 0, 128), (58, 110, 165)
 
 def near(p, q): return all(abs(a - b) < 24 for a, b in zip(p, q))
 
+
+def sky(p): return p[2] > p[0] and p[2] >= p[1]
+def grass(p): return p[1] >= p[0] and p[1] >= p[2] + 20
+
+
+if sum(near(pixel(x, height - 14), (33, 93, 222)) for x in range(width * 3 // 5, width - 100, 5)) > 10:  # XP
+    if sys.argv[2:] == ['cpu-z']:
+        x, y = width // 2, height // 2 - 14
+        window = sum(near(pixel(x + side * 196, y + dy), (236, 233, 216)) for side in (-1, 1) for dy in range(-160, 180, 10))
+        around = sum(sky(p) or grass(p) for p in (pixel(x + 212, y + dy) for dy in range(-160, 180, 10)))
+        ok = window > 64 and around > 30
+        if not ok: print(f'not the window of CPU-Z: {window} of 68 points are in the window, {around} of 34 around it')
+        sys.exit(0 if ok else 1)
+    columns = range(width // 2 - 160, width // 2 + 161, 16)
+    above = [sky(pixel(x, y * height // 600)) for x in columns for y in range(40, 290, 10)]
+    below = [grass(pixel(x, y * height // 600)) for x in columns for y in range(345, 545, 10)]
+    ok = sum(above) >= len(above) * .95 and sum(below) >= len(below) * .9  # a balloon over the taskbar is allowed
+    if not ok: print(f'not the empty desktop: {width}x{height}, {sum(above)} of {len(above)} points are sky, {sum(below)} of {len(below)} are grass')
+    sys.exit(0 if ok else 1)
 
 if sys.argv[2:] == ['cpu-z']:
     x, y = width // 2, height // 2 - 14

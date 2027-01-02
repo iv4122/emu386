@@ -52,6 +52,7 @@ class TestReceiver : BroadcastReceiver() {
             "fingers" -> fingers(context, i)
             "power" -> Native.powerButton()
             "text" -> return Native.screenText() ?: "(graphics)"
+            "running" -> return Session.running ?: "nothing"
             "status" -> return Native.status() ?: "(not running)"
             "shot" -> return Native.screenshot(file!!.path).toString()
             else -> throw IllegalArgumentException("unknown command $command")

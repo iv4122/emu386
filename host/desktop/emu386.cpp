@@ -43,6 +43,7 @@ Options:
   --sound CARD      none, sb16: Sound Blaster 16, or ac97: the sound of an Intel chipset, for Windows 2000 and XP
   --network CARD    none, or rtl8029: NE2000 compatible card, with the Internet connection of this PC behind it
   --usb CONTROLLER  none, or uhci: USB 1.1 with a tablet, which brings the pointer to a place on the screen
+  --no-internet     the network has a router, but nothing behind it. Every run is the same then
   --local           for tests: 10.0.2.2 in the network leads to this PC itself
   --wav FILE        write everything that can be heard into a sound file
   --firmware DIR    folder with bios.bin, bios-nt.bin, vgabios.bin and vgabios-cirrus.bin
@@ -466,6 +467,7 @@ int main(int argc, char** argv) {
         else if (a == "--commands") commands = true;
         else if (a == "--now") present = true;
         else if (a == "--local") config.nat.local = true;
+        else if (a == "--no-internet") config.nat.closed = true;
         else if (a.rfind("--", 0) == 0) {
             static const char* const kKnown[] = {"--hdb", "--cd", "--fda", "--fdb", "--boot", "--ram", "--mips", "--jit", "--changes", "--firmware", "--state", "--video", "--sound", "--wav", "--network", "--usb", "--stick", "--profile", "--date"};
             bool known = false;

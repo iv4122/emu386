@@ -5,13 +5,16 @@
 1. **Stage A:** Windows 98 SE
 2. **Stage B:** USB
 3. **Stage C:** Windows 2000, then Windows XP
-4. **Stage D:** 3D acceleration
-5. **Stage E (optional):** Windows XP x64
+4. **Stage F:** the phone's microphone and camera in the guest. Added on 2027-01-02, and moved before stage D
+5. **Stage D:** 3D acceleration
+6. **Stage E (optional):** Windows XP x64
+
+**Order of the milestones from here on:** M17 (microphone), M18 (camera), M14 (Voodoo 2), then M15 (SVGA 3D), if the speed measured in M14 speaks for it. M10 (real USB devices) and M16 (XP x64) are optional and come last.
 
 **Results:** the Android app, plus **ready-to-boot hard disk images with each system already installed**. In the app you choose which image to boot from.
 
 **Test phone:** moto g power 2026, Android 16, Dimensity 6300 (2x Cortex-A76 2.4 GHz + 6x Cortex-A55 2.0 GHz), 8 GB RAM.
-**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) and M11 (Pentium III, ACPI, faster JIT) too. M12 (Windows 2000) as well. M10 (real USB devices) is optional and waits. Next is M13 (Windows XP). Version 17, 2027-01-01. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
+**Status:** M0 to M6 passed 2026-12-31, M7 (ARM64 JIT) and M8 (800x600, sound, network) on 2027-01-01. M9 (USB, final Windows 98 images) and M11 (Pentium III, ACPI, faster JIT) too. M12 (Windows 2000) as well, and M13 (Windows XP) on 2027-01-02. M10 (real USB devices) is optional and waits. Next are M17 (microphone) and M18 (camera). Version 18, 2027-01-02. The log of all rounds of work is in [PROGRESS.md](PROGRESS.md).
 
 Items marked *(estimate)* are my engineering estimates and are measured in the milestone named next to them.
 
@@ -66,6 +69,7 @@ These are cheap to design in now and expensive to add later.
 - **Stage A:** Windows 98 SE installs on the phone from the user's ISO; Explorer, Paint and Solitaire work; touch, on-screen keyboard and sound work; a session survives Android killing the app.
 - **Stage B:** the pointer lands exactly where the finger touches; a virtual USB stick works; at least one real USB device plugged into the phone works in the guest.
 - **Stage C:** Windows 2000 and XP install, boot, shut down cleanly, and are usable for simple programs.
+- **Stage F:** programs in Windows 98, 2000 and XP hear the phone's microphone; Windows XP sees the phone's camera. Both only if the user has switched them on for this PC.
 - **Stage D:** a Glide and a Direct3D game from about 1998 are playable in Windows 98; a simple Direct3D 9 or OpenGL program runs accelerated in XP.
 
 - **Every stage:** the finished hard disk images below exist, and the user can pick any of them in the app and boot from it.
@@ -78,8 +82,8 @@ These are cheap to design in now and expensive to add later.
 | `freedos-checkit` | M3 (done) | The `freedos` image plus the CheckIt diagnostic program, started with `checkit`. For your own use |
 | `win98-test` | M5, new in M8 (done) | Windows 98 SE for development. Replaced by the next two in M9 |
 | `win98-clean`, `win98-ready` | M9 (done) | Windows 98 SE on the finished `win98` profile, made by `tools/make_windows98_image.sh` |
-| `win2000-clean`, `win2000-ready` | M12 | Windows 2000 Advanced Server SP4 (the CD provided) |
-| `winxp-clean`, `winxp-ready` | M13 | Windows XP Professional SP3 |
+| `win2000-clean`, `win2000-ready` | M12 (done) | Windows 2000 Advanced Server SP4 (the CD provided) |
+| `winxp-clean`, `winxp-ready` | M13 (done) | Windows XP Professional SP3 |
 | `winxp64-clean`, `winxp64-ready` | M16 *(optional)* | Windows XP Professional x64 SP2 |
 | `win98-voodoo` | M14 | `win98-ready` plus Voodoo 2 card and drivers |
 | `win98-3d`, `winxp-3d` | M15 | The ready images plus VMware SVGA 3D and drivers |
@@ -104,7 +108,7 @@ CheckIt by TouchStone was sold commercially, and I found no sign that it became 
 |---|---|
 | All Windows 98 images | Vintage Edition 1.04, made for Windows 95/98 (installed in M5, works). `tools/get_cpuz.sh` downloads it and makes the CD |
 | Windows 2000 | 2.15 (March 2025), the newest one that finds all its functions there. Found by comparing what each version needs with what the Windows CD has (M12). Its search for updates is off |
-| Windows XP | The newest 2.x, 32-bit. Versions 3.x need Windows 7 |
+| Windows XP | 2.19, 32-bit (M13). Versions 3.x need Windows 7 |
 | Windows XP x64 | The newest 2.x that runs there, 64-bit if possible |
 
 **The CPU-Z check**, on the PC and on the phone:
@@ -225,13 +229,16 @@ Each one ends with a pass/fail check. The next does not start until it passes, u
 | M11 | Pentium III class CPU, ACPI, JIT round 2 | SSE/MMX match the PC's real CPU; Linux boots with ACPI; 400 million instructions/s sustained for 10 minutes | 5k | 22 min |
 | M12 | AC'97 sound, then **Windows 2000** | Installs with the ACPI HAL on the PC, then the phone; 10 clean reboots; clean power-off; CPU-Z check. **Result: `win2000` images** | 2k | 9 min |
 | M13 | **Windows XP** | Same checks as M12; boot time on the phone recorded; switching between the 98, 2000 and XP images works. **Result: `winxp` images** | 0.5k | 2 min |
+| | **Stage F: microphone and camera** | | | |
+| M17 | **The phone's microphone** | A tone that goes into the sound card is recorded exactly, by DOS or Linux and by Windows; Sound Recorder in Windows 98, 2000 and XP on the phone records what is spoken. Off unless switched on for a PC, and silent as soon as the app is not visible. The images stay as they are | 1k | 4 min |
+| M18 | **The phone's camera in Windows XP**, as a USB webcam | First a short trial: does XP SP3 accept a standard USB camera with its own driver? If not, this is decided again. Then XP shows the picture of the front or back camera, the speed is measured, and off means off as in M17 | 2.5k | 11 min |
 | | **Stage D: 3D** | | | |
 | M14 | **Voodoo 2** | 3dfx driver test programs and two real games run in Windows 98; GPU output matches the software rasterizer. **Result: `win98-voodoo` image** | 5k | 22 min |
 | M15 | **VMware SVGA II + 3D** | The developer kit's sample programs run; then Direct3D/OpenGL in 98 (SoftGPU) and XP (VMware Tools). **Result: `win98-3d` and `winxp-3d` images** | 8k | 35 min |
 | | **Stage E: 64-bit** *(optional)* | | | |
 | M16 | 64-bit CPU, APIC, then **Windows XP x64** | 64-bit instructions match the PC's real CPU; 64-bit Linux boots; XP x64 installs and passes the M12 checks. **Result: `winxp64` images** | 9k | 39 min |
 
-**About the time:** the last column is how long I (Claude) take to generate that code, allowing for writing it about three times over. It totals about 4 hours, plus 40 minutes if Stage E is done. It leaves out debugging analysis, builds, test runs, Windows installs and your steps on the phone. **M5, M7, M12 and M15** will be mostly debugging, and I can't put an honest number on that, so progress there is judged by the exit checks.
+**About the time:** the last column is how long I (Claude) take to generate that code, allowing for writing it about three times over. It totals about 4 and a half hours, plus 40 minutes if Stage E is done. It leaves out debugging analysis, builds, test runs, Windows installs and your steps on the phone. **M5, M7, M12 and M15** will be mostly debugging, and I can't put an honest number on that, so progress there is judged by the exit checks.
 
 ### M0 in detail
 1. Install the build tools listed in section 9, create the git repository (with `files/` and all disk images ignored from the first commit) and the build skeleton.
@@ -449,6 +456,21 @@ Passed on 2027-01-01. Windows 2000 Advanced Server SP4 installs from its CD on t
 - **Speed for the decision about XP:** the installation runs at 357 million instructions/s on the phone (Windows 98: 141). A start with many new programs, each of them only for a moment,
   reaches about 120. Windows 2000 is ready after 21 to 23 seconds; XP has more to load. So **XP is go**, with the warning of section 7: it will work, and it will start slowly.
 
+### M13 results
+Passed on 2027-01-02. Windows XP Professional SP3 installs from its CD on the PC and on the phone, and there are two images of it. Nothing in the virtual PC had to be changed for it.
+
+| Check | Result |
+|---|---|
+| Installation | Complete without a hand on the keyboard, with the ACPI kernel. **24 minutes on the phone**. The disks from the PC and from the phone are the same to the last bit |
+| Cards | All found with drivers from the CD: graphics, AC'97 sound, network, USB. No unknown device |
+| Starts | 10 of 10 on the PC for both images, 10 of 10 in the app. Desktop after **30 to 32 s** on the phone, 36 s the first time |
+| Shutdown | Switches the PC off by itself, 12.5 to 14 s after the last key. CHKDSK finds no error |
+| CPU-Z | 2.19 runs: Pentium III, 500 MHz, steady |
+| Change between Windows 98, 2000 and XP | Each goes on exactly where it was, in the middle of a word, after about a second (two rounds) |
+| PCs for Windows 98 and 2000 | Unchanged: complete installations on the PC and on the phone give the same disks as before |
+
+- **All times side by side:** [docs/TIMES.md](docs/TIMES.md).
+
 ## 7. Speed targets
 
 | Stage | Guest speed on the phone *(estimate)* | What to expect |
@@ -456,8 +478,9 @@ Passed on 2027-01-01. Windows 2000 Advanced Server SP4 installs from its CD on t
 | Interpreter (M6) | **Measured: 57-130 million instructions/s** | Windows 98 is usable: desktop after 9 s, 12 s on the first start of a day |
 | JIT (M7) | **Measured: 140-175 million instructions/s in the Windows start, 1,100-1,500 in calculations** (the estimate was 250-500) | Windows 98 comfortable |
 | JIT round 2 (M11) | **Measured: 486 million instructions/s for 10 minutes** in a mix of work, 180-280 in the start of a system, 980-2,800 in calculations | Windows 2000 fine; **XP only a little above its minimum** and slow to boot |
+| Windows XP (M13) | **Measured: 493 million instructions/s for the 24 minutes of its installation**, about 210 in a start | Usable for simple programs. Desktop after half a minute |
 | Voodoo 2 (M14) | - | 640x480 games from about 1998, roughly 15-30 fps |
-| XP x64 (M16) | Not estimated | Slower and more memory-hungry than 32-bit XP. Decided after XP is measured in M13 |
+| XP x64 (M16) | Not estimated | Slower and more memory-hungry than 32-bit XP, which needs half a minute to start. Decided at the end of stage D |
 | SVGA 3D (M15) | - | Works, but probably slow. SoftGPU's own figures are 30-100 fps on a desktop i7 with a GTX 1650 |
 
 This is a budget phone. A faster phone would mostly help XP and M15.
@@ -497,7 +520,7 @@ This is a budget phone. A faster phone would mostly help XP and M15.
 | M5 | Windows 98 SE CD image and product key - **received** |
 | M10 | A USB OTG adapter and a USB mouse or gamepad. The phone's port is then busy, so we switch to wireless debugging |
 | M12 | Windows 2000 CD image and product key - **received** (Advanced Server). Optional: a Professional CD image, which is lighter |
-| M13 | Windows XP CD image and product key - **received**, volume-license edition, so no online activation. Please confirm the key belongs to a license you hold |
+| M13 | Windows XP CD image and product key - **received**, volume-license edition, so no online activation. You have confirmed that the key belongs to a license you hold |
 | M16 | Windows XP x64 CD image and product key - **received**, volume-license edition, same question |
 | M14 | 3dfx Voodoo 2 drivers and one or two games you own |
 | M15 | VMware Tools for XP |
@@ -553,6 +576,12 @@ CPU-Z is free, and I download it from its maker, cpuid.com, in M5 (Windows 98), 
 | **Windows 2000:** it changes its clock to daylight saving time, although the clock of the phone already includes that. Then it is an hour wrong at the next start. The setting in the registry that helps in Windows 98 does nothing here | The tick is taken away during setup (M12). The same for XP |
 | **Windows 2000:** it keeps the screen size for each monitor too, not only for the card | The settings are written to both places (M12) |
 | **2000/XP:** frequent address-space switches make the TLB expensive | Global pages stay cached across CR3 writes in the `nt` profile |
+| **XP:** while it starts, one of its programs keeps breakpoints of the processor on addresses where nothing ever runs. The emulator went one instruction at a time then, everywhere | Breakpoints only slow down the page where they are (M13) |
+| **XP:** it refuses to work when the clock says 1999 ("Invalid System Time") | The command-line program can begin on another day, `--date`. The app uses the present time (M13) |
+| **XP:** its first start switches daylight saving time on again, although setup was told not to | The tick is taken away afterwards, in *Date and Time* (M13) |
+| **XP:** it asks a time server for the time, and would set the clock to the time zone of the image | Switched off in the `ready` image (M13) |
+| **XP:** during setup it looks for servers of Microsoft. Their answers come at any time, so no two disks would be the same | The command-line program has `--no-internet`: a network with a router, and nothing behind it (M13) |
+| **XP:** the window "Display Settings" after setup does not get the keyboard | It is clicked (M13) |
 | **XP:** activation reacts to hardware changes, and the servers are reported to be shut down (community sources, no official statement found) | Profiles are frozen before install. Snapshot after setup. Check your license type before M13 |
 | **XP x64:** needs 64-bit drivers for every device, and does not run 16-bit programs | Only devices with a built-in or available x64 driver. No Voodoo 2 there |
 | **SVGA 3D on 98:** the standard SoftGPU build needs a CPU with SSE up to SSSE3 | Either a newer CPU level for that setup, or its non-SSE Windows 95 build, or our own build. Decided in M15 |

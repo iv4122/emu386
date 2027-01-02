@@ -1,12 +1,12 @@
 # x86 PC emulator for Android
 
 Goal: run Windows 98, then 2000/XP, on an Android phone with an emulator written from scratch.
-See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHONE_REQUIREMENTS.md) and the [screenshots](docs/screenshots/README.md).
+See [PLAN.md](PLAN.md), [PROGRESS.md](PROGRESS.md), [PHONE_REQUIREMENTS.md](PHONE_REQUIREMENTS.md), [how long everything takes](docs/TIMES.md) and the [screenshots](docs/screenshots/README.md).
 
 **Now:** an Android app with a list of PCs. It runs FreeDOS with touch keyboard and mouse, and continues where you left off.
 The processor is a complete Pentium with coprocessor. **Windows 98 installs from its CD and runs on the phone**, about 6 seconds from the
 start to the desktop: a compiler turns the PC's code into ARM64 code. It runs in 800x600 with 16-bit color, with sound, network and
-a USB pointer: you touch what is on its screen. **Windows 2000 runs too**, on a second, newer kind of PC with a Pentium III and ACPI. Windows XP is next (M13).
+a USB pointer: you touch what is on its screen. **Windows 2000 and Windows XP run too**, on a second, newer kind of PC with a Pentium III and ACPI.
 
 | | | | |
 |---|---|---|---|
@@ -48,6 +48,18 @@ The same two ways, with your own CD and product key. Tried with Windows 2000 Adv
 
 Windows 2000 finds the drivers for all cards on its CD. To switch the PC off, shut Windows down, or use *Power button: shut down* in the menu of the app.
 Its login window asks for Ctrl+Alt+Del, which is in the menu too.
+
+## Windows XP in the app
+
+Again the same two ways. Tried with Windows XP Professional SP3, in English.
+
+- **Install on the phone:** tap **+**, then **New empty disk**, choose the system *Windows XP* and your ISO file, and start it. Press Enter, F8 for the
+  licence, and choose one of the *NTFS* lines; *(Quick)* is enough for a new disk. After two questions about the screen come a few pages of questions.
+  At the end, open *Date and Time* in the Control Panel and take away the tick at *daylight saving changes* on the page *Time Zone*:
+  the clock of the phone already includes them.
+- **Bring an image from the PC:** from `images/winxp-ready`.
+
+To switch the PC off, use *Turn Off Computer* in the Start menu, or *Power button: shut down* in the menu of the app. *Hibernate* works too.
 
 ## Cards: graphics, sound, network, USB
 
@@ -120,6 +132,16 @@ wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win2000/pro
 tools/phone_windows.sh windows-2000                    # the app, as with Windows 98
 ```
 In *ready*, Windows starts right to the desktop, as Administrator with the password `emu386`. In *clean* the password is empty.
+
+**Windows XP** (needs the CD image `files/en_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-73974.iso` and `files/winxp.txt` with the key in a
+line that begins with "x86 VL", and ntfs-3g). On the PC this takes more than an hour, because there is no compiler for PC processors. The phone is faster:
+```
+wsl -d Ubuntu-24.04 -u root -- bash /mnt/c/work/_386emu/tools/make_windowsxp_image.sh --phone   # images/winxp-clean and winxp-ready, about 30 minutes
+wsl -d Ubuntu-24.04 -u root -- bash -c 'cd /mnt/c/work/_386emu && bash tests/win98/boots.sh ~/build/emu386/x64/emu386 images/winxp-ready'   # 10 starts
+wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/c/work/_386emu && bash tests/winxp/programs.sh ~/build/emu386/x64/emu386 images/winxp-ready build/winxp'  # CPU-Z, devices, CHKDSK
+tools/phone_windows.sh windows-xp                      # the app, as with Windows 98
+```
+The user is *User*, without a password.
 
 **Command line on the phone** (Git Bash): `tools/phone_cli.sh build`, `test` (compiler against interpreter), `push`, `run`,
 `sound` (starts an image in real time and counts gaps in the sound), `speed` (Linux works for 10 minutes), `clean`.

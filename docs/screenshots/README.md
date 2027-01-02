@@ -38,6 +38,11 @@ For documentation, examples and demos. Every milestone adds some, from the phone
 | `phone-m12-setup.png` | M12: the setup of Windows 2000 while it runs on the phone | phone * |
 | `phone-m12-cpu-z.png` | M12: CPU-Z shows the Pentium III | phone * |
 | `phone-m12-devices.png` | M12: Device Manager of Windows 2000: everything found | phone * |
+| `phone-m13-setup.png`, `phone-m13-welcome.png` | M13: the setup of Windows XP while it runs on the phone, and its first start | phone * |
+| `phone-m13-windowsxp.png` | M13: Windows XP in the app | phone |
+| `phone-m13-cpu-z.png` | M13: CPU-Z 2.19 in Windows XP shows the Pentium III | phone * |
+| `phone-m13-three-windows.png` | M13: Windows 98, 2000 and XP, after changing between them in the app | phone * |
+| `pc-m13-devices.png` | M13: Device Manager of Windows XP: everything found | PC |
 | `phone-m12-internet.png` | M12: Internet Explorer opens a page | phone * |
 | `app-new-disk.png` | M6: a new PC that will install Windows 98 from the CD | phone |
 | `phone-m6-sideways.png` | M6: Windows 98 with CPU-Z, held sideways | phone |

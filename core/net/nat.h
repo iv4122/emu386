@@ -15,6 +15,7 @@ class Nat {
 public:
     struct Options {
         bool local = false;  // 10.0.2.2 leads to this device itself (127.0.0.1). Only for tests
+        bool closed = false; // only the router itself answers, and always in the same way: nothing leaves this device
     };
     using Bytes = std::vector<uint8_t>;
     // `deliver` gives a frame to the card, and returns false if there is no room at the moment.

@@ -19,6 +19,9 @@ object Session {
     /** What is running or paused in memory. */
     var image: PcImage? = null
         private set
+    /** The folder of the PC that really runs by now. While one PC takes the place of another, `image` is the new one already. */
+    @Volatile var running: String? = null
+        private set
 
     private fun <T> work(done: (T) -> Unit, job: () -> T) {
         worker.execute { val result = job(); main.post { done(result) } }
@@ -31,6 +34,7 @@ object Session {
         held.clear()
         val assets = context.applicationContext.assets
         work<String?>({ error -> if (error != null && image === new) image = null; done(error) }) {
+            running = null
             if (previous != null) { keep(previous); Native.stop() }
             if (!resume) new.forgetSession()
             val second = library.find(new.second)
@@ -42,6 +46,7 @@ object Session {
                 .put("state", if (resume) new.state.path else "")
             fun firmware(name: String) = assets.open("firmware/$name").use { it.readBytes() }
             Native.start(options.toString(), firmware(if (new.profile == "nt") "bios-nt.bin" else "bios.bin"), firmware(if (new.video == "cirrus") "vgabios-cirrus.bin" else "vgabios.bin"))
+                .also { if (it == null) running = new.folder.name }
         }
     }
 
@@ -73,7 +78,7 @@ object Session {
         val image = image ?: return done(null)
         releaseKeys()
         this.image = null
-        work<String?>({ error -> if (error != null && this.image == null) this.image = image; done(error) }) { keep(image).also { if (it == null) Native.stop() } }
+        work<String?>({ error -> if (error != null && this.image == null) this.image = image; done(error) }) { keep(image).also { if (it == null) { running = null; Native.stop() } } }
     }
 
     /** Like pulling the plug. */
@@ -84,6 +89,7 @@ object Session {
         work<Unit>({ done() }) {
             Native.pause(true)
             Native.screenshot(image.preview.path)
+            running = null
             Native.stop()
             image.forgetSession()
         }

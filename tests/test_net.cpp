@@ -105,6 +105,7 @@ struct Connection {
 };
 
 struct Guest {
+    explicit Guest(Nat::Options o = {true}) : options(o) {}
     std::mt19937 rng{7};
     uint32_t loss = 0;  // of 1000 frames, in both directions
     bool full = false;
@@ -115,7 +116,8 @@ struct Guest {
     std::vector<Bytes> icmp, arp;
     std::vector<std::pair<uint16_t, Bytes>> udp;  // from which port
     std::map<uint32_t, Bytes> parts;
-    Nat nat{{true}, [this](const uint8_t* f, size_t n) { return receive(f, n); }};
+    const Nat::Options options;
+    Nat nat{options, [this](const uint8_t* f, size_t n) { return receive(f, n); }};
 
     bool lost() { return rng() % 1000 < loss; }
     void transmit(uint16_t type, const Bytes& payload, bool everybody = false) {
@@ -477,6 +479,20 @@ int main() {
         if (n % 64 == 0) g.nat.poll(g.now);
     }
     check(true, "200000 random frames");
+
+    // without the Internet: the router, and nothing else. Not even this PC
+    Guest alone({true, true});
+    alone.send_udp(0xFFFFFFFF, 68, 67, dhcp(3, kMe), 0);
+    check(alone.udp.size() == 1 && get32(&alone.udp[0].second[16]) == kMe, "closed: DHCP gives the address");
+    alone.udp.clear();
+    alone.send_udp(kDns, 1030, 53, question("localhost", 1));
+    alone.nat.poll(alone.now);  // at once, no thread has to be waited for
+    check(alone.udp.size() == 1 && (alone.udp[0].second[3] & 15) == 3 && get16(&alone.udp[0].second[6]) == 0, "closed: DNS knows no name");
+    alone.udp.clear();
+    alone.send_udp(kRouter, 2000, udp_port, {1, 2, 3});
+    Connection& refused = alone.connect(3000, tcp_port, {'E'}, true);
+    for (int n = 0; n < 20; n++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); alone.nat.poll(alone.now += 1000000); }
+    check(refused.reset && !refused.open && alone.udp.empty() && !alone.nat.busy(), "closed: nothing else answers");
     std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     std::fflush(stdout);
     _exit(failed != 0);  // the servers still run

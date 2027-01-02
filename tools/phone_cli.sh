@@ -34,7 +34,7 @@ build) build ;;
 test)
     build
     n=$((${1:-20000} / 4)) first=$((1 + RANDOM * 100000))
-    "$adb" shell "cd $dir/tmp; for k in 0 1 2 3; do (../test_jit $n \$(($first + k * $n)) > test\$k 2>&1; echo \"exit \$?\" >> test\$k) & done; wait; cat test?; ! cat test? | grep -qv 'all equal\|exit 0'" ;;
+    "$adb" shell "cd $dir/tmp; for k in 0 1 2 3; do (../test_jit $n \$(($first + k * $n)) > test\$k 2>&1; echo \"exit \$?\" >> test\$k) & done; wait; cat test?; ! cat test? | grep -qvE 'all equal|exit 0'" ;;
 sound)
     "$adb" shell "cd $dir && TMPDIR=$dir/tmp taskset c0 ./live_sound $1 firmware ${2:-14}" ;;
 speed)

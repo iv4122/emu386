@@ -155,6 +155,7 @@ void Nat::refuse(const Flow& f, uint32_t sequence, uint32_t acknowledge) {
 // --- from the guest
 
 uint32_t Nat::host_address(uint32_t address) const {
+    if (options_.closed) return 0;
     if ((address & kMask) == kNetwork) return options_.local && address == kRouter ? INADDR_LOOPBACK : 0;
     const uint32_t first = address >> 24;
     return first == 0 || first == 127 || first >= 224 ? 0 : address;  // this device itself, groups and broadcasts
@@ -304,7 +305,8 @@ void Nat::dns(uint16_t port, uint32_t server, const uint8_t* p, size_t size) {
     if (at + 5 > size || name.find('\0') != std::string::npos) return;
     const uint16_t type = get16(p + at + 1);
     Names::Answer a{port, server, Bytes(p, p + at + 5), {}, 0};
-    if (type != 1 || name.empty()) {
+    if (type != 1 || name.empty() || options_.closed) {
+        if (options_.closed) a.error = EAI_NONAME;
         std::lock_guard lock(names_->mutex);
         names_->done.push_back(std::move(a));
         names_waiting_++;

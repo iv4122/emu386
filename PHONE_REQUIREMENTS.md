@@ -2,8 +2,8 @@
 
 For the emulator described in `PLAN.md`. Written 2026-12-30.
 
-**These are mostly estimates.** Only the test phone has been measured (last in M12, 2027-01-01), all others are compared with it by their benchmark scores.
-On the test phone Windows 98 runs well: its desktop is there after 6.5 to 8.4 seconds. Windows 2000 needs 21 to 23 seconds (M12). The row for Windows XP gets real numbers in M13.
+**These are mostly estimates.** Only the test phone has been measured (last in M13, 2027-01-02), all others are compared with it by their benchmark scores.
+On the test phone Windows 98 runs well: its desktop is there after 7 to 8 seconds. Windows 2000 needs 21 to 23 seconds, Windows XP 30 to 36 (M13). All times are in [docs/TIMES.md](docs/TIMES.md).
 
 ## 1. Required for everything
 

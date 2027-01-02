@@ -1436,7 +1436,12 @@ void Compiler::emit(int k) {
             if (op.op) drop(1u << op.size);
             break;
         case Kind::FAR_LOAD: {
-            const Mem m = operand(k, 2, false);
+            const Gpr off = address(i);
+            if (i.amask == 0xFFFF) {  // at the end of 64 KB the segment is read from their beginning
+                a.add_i(X1, off, 3);
+                a.tbnz(X1, 16, in.near);
+            }
+            const Mem m = mem(k, i.seg, off, 2, false);
             a.ldr_index(2, X5, m.base, m.index);
             a.lsr_i(X4, X5, 16);
             load_segment(k, i.aux, X4);

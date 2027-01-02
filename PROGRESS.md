@@ -20,7 +20,7 @@ The plan and the exit check of every milestone are in [PLAN.md](PLAN.md).
 | 13 | M9: USB, final Windows 98 images | done, **M9 passed** |
 | 14 | M11: Pentium III, ACPI, faster compiler | done, **M11 passed** |
 | 15 | M12: Windows 2000 | done, **M12 passed** |
-| 16 | M13: Windows XP | in progress |
+| 16 | M13: Windows XP | done, **M13 passed** |
 
 ---
 
@@ -639,28 +639,50 @@ The power button shuts Windows down in 1.5 s and leaves a clean disk.
 
 **M12 passed.** Next is M13: Windows XP.
 
-## Iteration 16 - Windows XP (M13), in progress (2027-01-01)
+## Iteration 16 - Windows XP (M13) (2027-01-01 to 2027-01-02)
 
-**Done so far**
-- **Windows XP Professional SP3 installs from its CD**, tried step by step: first on the PC, and from 38 % of the copying on the phone. It finds the network card by itself, restarts,
-  and reaches *Welcome to Microsoft Windows*. Nothing in the virtual PC had to be changed for that. There is no finished image yet.
+**Done**
+- **Two images with Windows XP Professional SP3**, `winxp-clean` and `winxp-ready`, made by a script without a hand on the keyboard.
+- **It installs from its CD**, tried step by step: first on the PC, and from 38 % of the copying on the phone. It finds the network card by itself, restarts,
+  and reaches *Welcome to Microsoft Windows*. Nothing in the virtual PC had to be changed for that.
 - **Breakpoints of the debug registers only slow down the page where they are** (`core/cpu/cpu.cpp`, `set_dr()`). Breakpoints on data work as before.
 - **Command-line program:** `--date 2008-06-02` sets the clock at the start, and `registers` shows the registers of the processor.
 - **CPU-Z 2.19** for XP: `tools/get_cpuz.sh` makes a third CD. The two for Windows 98 and 2000 are the same as before to the last bit.
+- **The scripts for the two images** (`tools/make_windowsxp_image.sh`, `tools/windows/settingsxp.vbs`) and the checks for XP (`tests/winxp/`; `boots.sh`, `desktop.py` and `phone_windows.sh` know XP now).
+- **`--no-internet`** for the command-line program: a network card with a router, and nothing behind it.
+- **The compiler's error with `LES` and `LDS`** is corrected, see below.
+- **A table of times** for installation, start and shutdown: [docs/TIMES.md](docs/TIMES.md). `tools/phone_windows.sh` measures the shutdown too now, and prints a line for the table.
+- **`tools/phone_switch.sh`:** changes between several PCs in the app and checks that each goes on exactly where it was.
 
 **Findings**
 - *Starting XP was slow in one place, and it was not the disk.* From second 15 to 25 of a start, the phone fell to between 20 and 70 million instructions per second. A profile showed that the compiler
   hardly ran at all. While XP starts, a program keeps four breakpoints on code at addresses like 45h and A0h, where there is no code; it seems to be the product activation, which makes debugging hard.
   With any breakpoint the emulator used to run one instruction at a time, everywhere.
 - *An old error came to light with the new test:* a breakpoint on the first instruction of its own handler kept `run()` busy for ever, so the PC in the emulator could not even have been switched off.
-- *XP doesn't like the past.* "Invalid System Time" appears when the clock is behind the time of the installation. The command-line program always starts on the same day in 1999.
-  The app uses the real time.
+- *XP doesn't like the year 1999.* "Invalid System Time" appeared at the second start, and the command-line program always starts on the same day in 1999. First I took the clock for being behind the time
+  of the installation, but a day later it was the same. With 2008 XP signs in. The app uses the real time.
 - *Setup copies slowly for a good reason:* it unpacks DRIVER.CAB from its beginning for every single driver, 30 to 66 seconds each time.
+- *XP's first start switches daylight saving time on again,* although setup was told not to. In January the clock was an hour behind. Now the tick is taken away afterwards, in "Date and Time".
+  In the trial I first didn't see that, because a hard power cut had skipped "Welcome to Microsoft Windows" there.
+- *XP talks to the Internet by itself:* it looks for a connection in its first start, and later asks a time server. The first would make every disk different and tells Microsoft about the installation,
+  so it gets a network without Internet. The second would set the clock to the time of California, so it is off in `winxp-ready`.
+- *Hibernate works,* without anything done for it: XP writes its memory to the disk, switches the PC off, and is back with its open programs within 15 seconds of guest time.
+- *XP keeps the screen mode in another place of the registry* than Windows 2000, under a number that is different for each card. And the scripts of Windows can't read a value with a `\` in its name; WMI can.
 - *The display question of XP doesn't listen to the keyboard,* because its window is not the active one. The pointer works.
 - *CPU-Z's own speed test gives 0.2 points, on the phone and on the PC alike.* It measures the virtual processor: 100 million instructions per second of its own clock, on any computer. In 2,300 samples during
   the test, only 10 % were in CPU-Z itself, nearly all others in Windows. One and many threads give the same, because there is one processor with one core.
+- *A finished installation was thrown away.* The script waited until XP had nothing to do, but on the pages of its first start something moves all the time. The script took that for an error
+  and deleted a good disk after 25 minutes. Now it waits for a fixed time there, and says which step failed.
+- *Two more false alarms on the phone.* CPU-Z looks at the PC for longer than 10 seconds in XP, and the script took its picture before the window was there. And in the image of Windows 2000 on the phone,
+  touch was set to work like a touchpad, so the arrow rightly didn't go to the finger. The scripts wait for the window now, and give their copy the normal kind of touch.
 - *My mistakes:* a `timeout` cut off a step of the installation, so that the saved state no longer fitted the disk; now a step works with a copy. And `grep` on the phone doesn't know `\|`, so a check showed nothing.
-- *The compiler has a rare error,* found by chance while testing this on the phone: in one random program the flags and one port write are different. It is not solved yet.
+- *The compiler had a rare error,* as old as the compiler itself and found by chance while testing this on the phone: in one of 20,000 random programs the flags and a port write were different.
+  `LES`, `LDS` and the like load an offset and a segment from memory. If the two lie across the end of 64 KB, the processor reads the second one from the beginning of these 64 KB, but the compiled code
+  read on behind them. That only happens without a fault in "unreal mode", where segments are larger than 64 KB. Corrected.
+- *Twice I thought the test would find this error again, and it did not.* So I put the error back and measured: 0 finds in 9,000 programs. Only with operands placed there on purpose, in segments that don't begin
+  at a new page, does it find the error about every 300 programs. It also compares all segments now.
+- *One more difference was a fault of the test, not of the compiler.* In one of 24,000 programs the second machine, which should go one instruction at a time, had no breakpoint switched on. So it ran whole blocks,
+  they began one instruction later after an `STI`, and it ran past the place where the two should have met. Now at least one breakpoint is always on there.
 
 **Results**
 
@@ -669,10 +691,24 @@ The power button shuts Windows down in 1.5 s and leaves a clean disk.
 | Random programs with breakpoints, `test_jit`, on the PC | 210,000 runs, all equal. 30,000 of them against an interpreter that goes one instruction at a time; 7 of these gave no result, because a repeated instruction was cut into pieces there |
 | Three errors put into the new code on purpose | All three found by the test |
 | A breakpoint on its own handler, `test_cpu` | Comes back. Without the correction it was still running after 30 s |
-| Compiler against interpreter on the phone | **1 of 20,000 programs differs** (number 190015728, without breakpoints). The core of M12 differs there in the same way, so the error is older. To be corrected next |
+| Compiler against interpreter on the phone | First 1 of 20,000 programs differed (number 190015728). After the correction all are equal: 28,000, and 48,000 with the improved test |
+| The old compiler error put back, improved test | Found 10 times in 2,900 programs |
 | Shared checks for Windows 2000, after their change | Disk clean, CPU-Z opens and closes |
-| PC tests in three builds, `tools/test.sh` | 23 of 23 passed in each |
+| PC tests in three builds, longest variant (`tools/test.sh full`) | 23 of 23 passed in each |
+| Complete installations of Windows 98 and 2000 with the changed core, on the PC and on the phone | **The same disks as before, to the last bit**, all four images |
+| Complete installation of Windows XP, 720,859 million instructions | PC with the interpreter and phone with the compiler: **the same disks to the last bit**, `winxp-clean` SHA-256 `44e36ea4...`, `winxp-ready` `dedae0c9...`. 24.4 minutes on the phone (493 million/s), 56 on the PC |
+| 10 starts of each XP image in a row, on the PC | 20 of 20. XP reaches its desktop and switches the PC off every time, the disk is clean afterwards |
+| CPU-Z 2.19 in XP | Opens from its shortcut and closes. Pentium III, 499 MHz |
+| Device Manager and CHKDSK in XP | No unknown device, no error on the disk |
+| 10 starts of `winxp-ready` in a row in the app, on the phone | 10 of 10. Desktop after **30.3 to 31.8 s**, 36.0 s the first time. Off **12.5 to 13.8 s** after the last key. No gap in the sound |
+| Session of XP after Android has ended the app | Goes on in the middle of a word after 1.3 s |
+| Touch in XP | The arrow is where the finger is, at 10 of 10 places, phone upright and on its side |
+| CPU-Z in XP in the app, with a double tap on its icon | Pentium III, 500.00 MHz |
+| Changing between Windows 98, 2000 and XP in the app, two rounds, `tools/phone_switch.sh` | Each goes on exactly where it was, in the middle of a word, after 0.8 to 1.1 s. All three shut down cleanly afterwards |
+| Windows 98 in the app, `tools/phone_windows.sh` | 10 of 10 starts, desktop after 6.6 to 7.7 s, off after 8.7 to 9.8 s. Session, touch, CPU-Z, power cut and disk: all passed |
+| Windows 2000 in the app | 10 of 10 starts, desktop after 21.4 to 23.1 s, off after 21.6 to 21.9 s. Session, touch, CPU-Z, power cut and disk: all passed |
+| The app itself, `tools/phone_app.sh` | All passed |
+| Power cut: the app ended while XP was running | XP starts after 29 s, disk clean |
 | Start of the trial XP on the phone, first 40 s of guest time | **13.3 s, before 43.4 s**. 230 to 250 million instructions per second all the time |
 
-**Still to do:** the scripts that make `winxp-clean` and `winxp-ready`, 10 starts of each, the checks in the app, the boot time on the phone, switching between 98, 2000 and XP.
-The processor core has changed, so Windows 98 and 2000 have to be installed again to compare their disks.
+**Result:** M13 is passed, and with it stage C. Next are M17 and M18, the phone's microphone and camera, as the user has decided. Then comes M14, the Voodoo 2 card.

@@ -44,7 +44,7 @@ run_steps() {
     $steps | emulator vm --firmware "$firmware" --commands "$@" > "$work/log" 2>&1 || failed=1
     fetch pictures
     [ "$pictures" = "$work/pictures" ] || cp "$work/pictures/"* "$pictures/"
-    [ -z "$failed" ] || { grep -v '^ok$' "$work/log" | tail -30; echo "$name was not finished. Last picture: $(ls "$pictures" | tail -1)"; exit 1; }
+    [ -z "$failed" ] || { grep -n FAILED "$work/log" | head -5; grep -v '^ok$' "$work/log" | tail -30; echo "$name was not finished. Last picture: $(ls "$pictures" | tail -1)"; exit 1; }
     grep 'real time' "$work/log" | tail -1
     fetch vm
     rm -f "$work/disk.img"; "$emu" save "$work/vm" "$work/disk.img"

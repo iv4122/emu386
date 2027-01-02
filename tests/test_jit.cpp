@@ -301,13 +301,15 @@ private:
     void fixed_place(uint32_t r, uint32_t at) { byte(r << 3 | (code32 ? 5 : 6)); number(at, code32 ? 4 : 2); }  // operands: r, [at]
     void move_segment(uint32_t op, uint32_t s, uint32_t at) { byte(op); fixed_place(s, at); }
     void segments() {
-        const uint32_t at = kData + 0x60 + rng() % 8 - base, to = pick({0, 0, 3, 4, 5});  // ES, sometimes DS, FS, GS
-        switch (rng() % 9) {
+        uint32_t at = kData + 0x60 + rng() % 8 - base;
+        const uint32_t to = pick({0, 0, 3, 4, 5});  // ES, sometimes DS, FS, GS
+        switch (unreal && rng() % 4 == 0 ? 2 : rng() % 9) {
             case 8: byte(0x8C); byte(0xD0); byte(0x8E); byte(0xD0); if (rng() % 2) return; byte(0x16); return byte(0x17);  // mov ax, ss; mov ss, ax; push ss; pop ss
             case 0: byte(0x8C); byte(0xD8); byte(0x8E); return byte(0xC0 | to << 3);  // mov ax, ds; mov es, ax
             case 1: move_segment(0x8C, 3, at); return move_segment(0x8E, to, at);
             case 2:  // LES, LDS, LFS, LGS with a 16-bit offset
-                move_segment(0x8C, 3, at + 2);
+                if (unreal && rng() % 2) at = 0xFFFC + rng() % 4;  // the segment is at the beginning of the 64 KB then
+                move_segment(0x8C, 3, unreal ? (at + 2) & 0xFFFF : at + 2);
                 if (code32) byte(0x66);
                 if (to == 0) byte(0xC4);
                 else if (to == 3) byte(0xC5);
@@ -444,6 +446,11 @@ const char* different_fpu(const Fpu& a, const Fpu& b) {  // null: they are the s
 // count, so the numbers of instructions are different, and `b` runs until it is where `a` is.
 enum Breakpoints { NONE, BOTH, STEPS };
 
+bool same_segments(const Cpu& a, const Cpu& b) {
+    for (int s = 0; s < SEG_COUNT; s++) if (a.seg[s].sel != b.seg[s].sel || a.seg[s].base != b.seg[s].base || a.seg[s].limit != b.seg[s].limit || a.seg[s].access != b.seg[s].access) return false;
+    return true;
+}
+
 bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show, Breakpoints breakpoints) {
     std::mt19937 rng{seed};
     const Kind kind = Kind(seed % KINDS);
@@ -511,6 +518,8 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show, Breakpo
         for (auto& r : regs) r = rng();
         for (const int r : {EBX, ESI, EDI, EBP}) regs[r] = (kData + rng() % 0x4000 - data_base) & (code32 ? ~0u : 0x7FFF);
         if (!code32 && (unreal || seed % 2)) for (const int r : {EBX, ESI, EDI, EBP}) regs[r] |= (unreal || seed % 4 == 1 ? rng() % 3 : rng()) << 16;  // 16-bit addresses leave that out
+        // Operands across the end of 64 KB. Only large segments let a program get there without a fault
+        if (unreal) for (const int r : {EBX, ESI, EDI, EBP}) if (rng() % 4 == 0) regs[r] = (regs[r] & ~0xFFFFu) | (0xFFF0 + rng() % 16);
         regs[ESP] = kind == REAL ? (seed % 4 ? 0x8000 : 0x10) | rng() << 16 : kStack + 0x8000;
         flags = F_IF | (rng() & 0x8D5);
         if (breakpoints == NONE) return;
@@ -519,6 +528,8 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show, Breakpo
             dr[n] = data ? kData + rng() % 0x4000 : rng() % 8 ? uint32_t(kCode + p.starts[rng() % p.starts.size()]) : rng() % 0x8000;
             dr[7] = (dr[7] & ~(0xF0000u << 4 * n | 3u << 2 * n)) | (data ? (rng() % 2 ? 0xDu : 0xFu) << (16 + 4 * n) : 0) | (rng() % 4) << 2 * n;
         }
+        // Without any, `b` would run whole blocks. After STI they can begin one instruction later than those of `a`, and the two never meet
+        if (breakpoints == STEPS && !(dr[7] & 0xFF)) dr[7] |= 2;
     };
     const auto start = [&](Machine& m, size_t at) {  // somewhere in the program, with good segments and pointers
         static const Insn none{};
@@ -533,7 +544,7 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show, Breakpo
             m.set_cr0(&none, cr0);
             m.load_seg_real(CS, uint16_t(kCode >> 4));
             // Not always at the beginning of a page: then the end of 64 KB is inside of one
-            for (const int s : {DS, ES, FS, GS}) m.load_seg_real(s, uint16_t((kData >> 4) + (p.coprocessor ? 8 : 0)));
+            for (const int s : {DS, ES, FS, GS}) m.load_seg_real(s, uint16_t((kData >> 4) + (p.coprocessor || (unreal && seed / 5 % 2) ? 8 : 0)));
             m.load_seg_real(SS, uint16_t(kStack >> 4));
         } else {
             m.set_cr0(&none, CR0_PE | CR0_WP | (paging ? CR0_PG : 0) | cr0);
@@ -588,7 +599,7 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show, Breakpo
         uint64_t nb = 0;
         bool cut_up = false;  // a repeated instruction ran in pieces. It may have billions of them, or overwrite itself: then the two can't meet any more
         if (breakpoints != STEPS) nb = b.run(length);
-        else for (int k = 0; k < 400000 && !(a.eip == b.eip && !std::memcmp(a.r, b.r, 32) && a.written == b.written && a.reads == b.reads && a.halted == b.halted && a.get_eflags() == b.get_eflags() && a.dr[6] == b.dr[6] && !different_fpu(a.fpu, b.fpu) && a.ram() == b.ram()); k++) {
+        else for (int k = 0; k < 400000 && !(a.eip == b.eip && !std::memcmp(a.r, b.r, 32) && a.written == b.written && a.reads == b.reads && a.halted == b.halted && a.get_eflags() == b.get_eflags() && a.dr[6] == b.dr[6] && same_segments(a, b) && !different_fpu(a.fpu, b.fpu) && a.ram() == b.ram()); k++) {
             const uint32_t eip = b.eip, left = b.r[ECX];
             b.run(1);
             cut_up |= b.eip == eip && b.r[ECX] != left;
@@ -599,7 +610,7 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show, Breakpo
         count.breaks += a.dr[6] & 15 ? 1 : 0;
         // The compiler may look at the page tables twice. That only shows if the program has made them point to where there is no memory
         const bool tables_outside = a.outside != b.outside && paging && lost(b);
-        const bool same = na == nb && !std::memcmp(a.r, b.r, 32) && a.eip == b.eip && a.get_eflags() == b.get_eflags() && a.seg[DS].base == b.seg[DS].base && a.seg[CS].sel == b.seg[CS].sel &&
+        const bool same = na == nb && !std::memcmp(a.r, b.r, 32) && a.eip == b.eip && a.get_eflags() == b.get_eflags() && same_segments(a, b) &&
                           !different_fpu(a.fpu, b.fpu) && a.reads == b.reads && a.written == b.written && (a.outside == b.outside || tables_outside || breakpoints == STEPS) && a.halted == b.halted && a.shutdown == b.shutdown && a.cr2 == b.cr2 && a.dr[6] == b.dr[6] && a.dr[7] == b.dr[7] && a.ram() == b.ram();
         if (!same && cut_up) { count.given_up++; return true; }
         if (!same) {
@@ -611,6 +622,9 @@ bool run(uint32_t seed, Machine& a, Machine& b, Count& count, bool show, Breakpo
             std::printf("  EIP %x / %x (code %x), EFLAGS %x / %x, CS %x / %x, halted %d / %d, ports %x / %x\n", a.eip, b.eip, a.eip - p.entry, a.get_eflags(), b.get_eflags(), a.seg[CS].sel, b.seg[CS].sel, a.halted, b.halted, a.written, b.written);
             if (const char* what = different_fpu(a.fpu, b.fpu)) std::printf("  x87: %s, control %x, status %x / %x\n", what, b.fpu.control, a.fpu.status_word(), b.fpu.status_word());
             std::printf("  DR0 %x DR1 %x DR2 %x DR3 %x DR6 %x / %x DR7 %x / %x\n", a.dr[0], a.dr[1], a.dr[2], a.dr[3], a.dr[6], b.dr[6], a.dr[7], b.dr[7]);
+            static const char* const kSegments[] = {"ES", "CS", "SS", "DS", "FS", "GS"};
+            for (int s = 0; s < SEG_COUNT; s++) if (const Segment &x = a.seg[s], &y = b.seg[s]; x.sel != y.sel || x.base != y.base || x.limit != y.limit || x.access != y.access)
+                std::printf("  %s %04x base %x limit %x access %x, right is %04x base %x limit %x access %x\n", kSegments[s], x.sel, x.base, x.limit, x.access, y.sel, y.base, y.limit, y.access);
             std::printf("  port reads %u / %u, accesses outside %u / %u, CR2 %x / %x, DS %x / %x\n", a.reads, b.reads, a.outside, b.outside, a.cr2, b.cr2, a.seg[DS].base, b.seg[DS].base);
             for (size_t k = 0; k < kRam; k++) if (a.ram()[k] != b.ram()[k]) { std::printf("  memory %zx: %02x / %02x\n", k, a.ram()[k], b.ram()[k]); break; }
             if (show) { if (FILE* f = std::fopen("test_jit.bin", "wb")) { std::fwrite(p.code.data(), 1, p.code.size(), f); std::fclose(f); std::printf("  the code is in test_jit.bin: ndisasm -b %d, main part at %zx\n", code32 ? 32 : 16, p.main); } }
